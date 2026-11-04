@@ -1,0 +1,25 @@
+"""LangGraph 状态定义。
+
+State 是全图唯一的数据载体，每个节点只读写自己关心的字段。
+新增能力时优先想"要不要加字段"，而不是"要不要加全局变量"。
+"""
+from typing import Annotated, Optional, TypedDict
+
+from langchain_core.messages import BaseMessage
+from langgraph.graph.message import add_messages
+
+
+class TicketState(TypedDict, total=False):
+    ticket_id: str
+    raw_text: str                    # 脱敏后的工单原文
+    messages: Annotated[list[BaseMessage], add_messages]
+    category: str                    # 分类结果
+    confidence: float                # 置信度 0–1
+    missing_info: list[str]          # 缺失的必要信息
+    kb_hits: list[dict]              # 检索片段
+    order_info: Optional[dict]       # 订单查询结果
+    draft_reply: str                 # 回复草稿
+    need_human: bool                 # 是否转人工
+    handoff: dict                    # 转人工交接单
+    retry_count: int                 # 自检打回次数，防死循环
+    trace: list[str]                 # 节点轨迹，演示时打印用

@@ -1,0 +1,6 @@
+# 完整依赖：在核心之上加向量库、界面、MCP。Docker 镜像装这个
+-r requirements.txt
+chromadb>=0.5
+streamlit>=1.35
+mcp>=1.0
+grandalf>=0.8

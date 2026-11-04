@@ -1,0 +1,193 @@
+"""数据访问层：SQLite 建表、种子数据、只暴露最小查询接口。
+
+为什么单独抽一层：工具函数（tools.py）只关心"查到什么"，不该关心
+表怎么建、连接怎么关。分层的意义在小项目里看不出来，在你要换
+PostgreSQL 或者加连接池的时候会救你一命。
+
+SQLite 不需要服务进程，就是一个文件，适合单机项目。
+"""
+from __future__ import annotations
+
+import os
+import sqlite3
+from contextlib import contextmanager
+from typing import Iterator, Optional
+
+from .config import settings
+
+# ------------------------------------------------------------------ 建表语句
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS orders (
+    order_id     TEXT PRIMARY KEY,
+    customer_id  TEXT,
+    status       TEXT,
+    last_trace   TEXT,
+    signed       INTEGER DEFAULT 0,
+    amount       REAL DEFAULT 0,
+    shipped_at   TEXT
+);
+
+CREATE TABLE IF NOT EXISTS customers (
+    customer_id  TEXT PRIMARY KEY,
+    level        TEXT,
+    ticket_count INTEGER DEFAULT 0,
+    vip          INTEGER DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS tickets (
+    ticket_id    TEXT PRIMARY KEY,
+    category     TEXT,
+    content      TEXT,
+    confidence   REAL,
+    need_human   INTEGER DEFAULT 0,
+    created_at   TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 人工反馈回流表：客服改过的草稿存在这里，后续可作为 few-shot 样例
+CREATE TABLE IF NOT EXISTS feedback (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_id    TEXT,
+    ai_draft     TEXT,
+    human_reply  TEXT,
+    category     TEXT,
+    created_at   TEXT DEFAULT CURRENT_TIMESTAMP
+);
+"""
+
+SEED_CUSTOMERS = [
+    ("C001", "普通", 3, 0),
+    ("C002", "金牌", 27, 1),
+    ("C003", "银牌", 11, 0),
+    ("C004", "普通", 1, 0),
+]
+
+SEED_ORDERS = [
+    ("A1001", "C001", "已签收", "2026-10-28 09:12 已由本人签收", 1, 199.0, "2026-10-26"),
+    ("A1002", "C002", "运输中", "2026-10-31 18:40 到达杭州转运中心", 0, 899.0, "2026-10-30"),
+    ("A1003", "C003", "异常", "2026-10-30 11:20 因地址不详暂存网点", 0, 59.0, "2026-10-29"),
+    ("A1004", "C002", "已发货", "2026-11-01 08:05 已出库", 0, 1299.0, "2026-11-01"),
+    ("A1005", "C004", "异常", "2026-10-25 14:00 派送失败，联系不上收件人", 0, 39.0, "2026-10-24"),
+]
+
+# 20 条历史工单，让 ticket_stats 的统计结果有真实感
+SEED_TICKETS = [
+    ("T-001", "物流异常", "我的快递三天没动了"),
+    ("T-002", "退款售后", "申请退款一直没人处理"),
+    ("T-003", "物流异常", "快递显示签收但我没收到"),
+    ("T-004", "账号问题", "手机号换了登不上"),
+    ("T-005", "产品使用", "导出的表格打不开"),
+    ("T-006", "退款售后", "七天无理由退货运费谁出"),
+    ("T-007", "物流异常", "同城快递超过一天还没到"),
+    ("T-008", "退款售后", "退款多久到账"),
+    ("T-009", "账号问题", "账号被异地登录了"),
+    ("T-010", "产品使用", "导出的 CSV 中文乱码"),
+    ("T-011", "物流异常", "包裹显示派送中但没收到电话"),
+    ("T-012", "退款售后", "商家拒绝退货怎么办"),
+    ("T-013", "物流异常", "地址写错了能改吗"),
+    ("T-014", "账号问题", "忘记密码且邮箱停用"),
+    ("T-015", "产品使用", "批量导入总是失败"),
+    ("T-016", "退款售后", "已经发货了还能退款吗"),
+    ("T-017", "物流异常", "包裹破损了谁负责"),
+    ("T-018", "账号问题", "想注销账号"),
+    ("T-019", "产品使用", "打印出来的小票格式不对"),
+    ("T-020", "物流异常", "帮我查一下单号 A1002 到哪了"),
+]
+
+
+# ------------------------------------------------------------------ 连接
+
+def _ensure_dir(path: str) -> None:
+    d = os.path.dirname(os.path.abspath(path))
+    if d:
+        os.makedirs(d, exist_ok=True)
+
+
+@contextmanager
+def get_conn() -> Iterator[sqlite3.Connection]:
+    """连接上下文：用完自动关闭，出错自动回滚。"""
+    _ensure_dir(settings.sqlite_path)
+    conn = sqlite3.connect(settings.sqlite_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def init_db(reset: bool = False) -> None:
+    """建表并灌入种子数据。幂等，可反复执行。
+
+    reset=True 会先删表，仅用于本地调试，不要在 CI 里开。
+    """
+    with get_conn() as conn:
+        cur = conn.cursor()
+        if reset:
+            for t in ("feedback", "tickets", "customers", "orders"):
+                cur.execute(f"DROP TABLE IF EXISTS {t}")
+        cur.executescript(SCHEMA)
+        cur.executemany("INSERT OR IGNORE INTO customers VALUES (?,?,?,?)", SEED_CUSTOMERS)
+        cur.executemany("INSERT OR IGNORE INTO orders VALUES (?,?,?,?,?,?,?)", SEED_ORDERS)
+        cur.executemany(
+            "INSERT OR IGNORE INTO tickets(ticket_id, category, content) VALUES (?,?,?)",
+            SEED_TICKETS,
+        )
+
+
+# ------------------------------------------------------------------ 查询接口
+
+def query_order(order_id: str) -> Optional[dict]:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM orders WHERE order_id = ?", (order_id.strip().upper(),)
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def query_customer(customer_id: str) -> Optional[dict]:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM customers WHERE customer_id = ?", (customer_id.strip().upper(),)
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def ticket_stats() -> dict:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT category, COUNT(*) AS n FROM tickets GROUP BY category ORDER BY n DESC"
+        ).fetchall()
+    total = sum(r["n"] for r in rows)
+    return {"total": total, "by_category": {r["category"]: r["n"] for r in rows}}
+
+
+def save_ticket(ticket_id: str, content: str, category: str = "",
+                confidence: float = 0.0, need_human: bool = False) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO tickets(ticket_id, category, content, confidence, need_human)"
+            " VALUES (?,?,?,?,?)",
+            (ticket_id, category, content, confidence, int(need_human)),
+        )
+
+
+def save_feedback(ticket_id: str, ai_draft: str, human_reply: str, category: str = "") -> int:
+    """人工改过的草稿写回，作为后续 few-shot 样例的来源。"""
+    with get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO feedback(ticket_id, ai_draft, human_reply, category) VALUES (?,?,?,?)",
+            (ticket_id, ai_draft, human_reply, category),
+        )
+        return int(cur.lastrowid or 0)
+
+
+def recent_feedback(limit: int = 3) -> list[dict]:
+    """取出最近若干条人工回复，Day7 用于拼 few-shot。"""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT ticket_id, ai_draft, human_reply, category FROM feedback"
+            " ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return [dict(r) for r in rows]

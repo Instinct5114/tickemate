@@ -1,0 +1,91 @@
+"""FastAPI 服务层：把 Agent 包成一个可被任何前端调用的接口。
+
+为什么要有这一层（而不是只写个 Streamlit）：
+1. 真实项目里 Agent 是服务，不是脚本 —— 网页、企业微信、工单系统都能调；
+2. FastAPI 自动生成 OpenAPI 文档（/docs），接口不用另外写文档；
+3. 有了接口才有办法做集成测试和压测。
+
+运行：uvicorn src.api:app --reload
+"""
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from typing import Optional
+
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+
+from .config import settings
+from .db import init_db, save_feedback, ticket_stats
+from .graph import run_ticket
+from .logging_conf import read_trace, setup_logging
+from .rag import get_kb
+from .schema import HealthOut, TicketIn, TicketOut
+from .tools import ALL_TOOLS
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    """启动时初始化依赖，关闭时留空。
+
+    注意：建库、预热检索放在这里，避免第一个请求承担初始化耗时。
+    """
+    setup_logging()
+    init_db()
+    get_kb()
+    yield
+
+
+app = FastAPI(
+    title="Tickemate · 智能工单处理 Agent",
+    version="0.1.0",
+    description=(
+        "工单自动分类 → 知识库检索 → 自主工具调用 → 生成回复草稿 → "
+        "置信度不足转人工。"
+    ),
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/health", response_model=HealthOut)
+def health() -> HealthOut:
+    return HealthOut(model=settings.model, tools=len(ALL_TOOLS))
+
+
+@app.post("/tickets/process", response_model=TicketOut)
+def process_ticket(payload: TicketIn) -> TicketOut:
+    """处理一条工单。thread_id 缺省用工单号，传入相同值即为同一会话（多轮）。"""
+    try:
+        return run_ticket(
+            ticket_id=payload.ticket_id,
+            content=payload.content,
+            customer_id=payload.customer_id,
+            order_id=payload.order_id,
+        )
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=f"处理失败：{e}") from e
+
+
+@app.get("/tickets/stats")
+def stats() -> dict:
+    return ticket_stats()
+
+
+@app.post("/feedback")
+def feedback(ticket_id: str, ai_draft: str, human_reply: str,
+             category: Optional[str] = None) -> dict:
+    """人工改完草稿后回写，作为后续 few-shot 的素材来源。"""
+    fid = save_feedback(ticket_id, ai_draft, human_reply, category or "")
+    return {"ok": True, "feedback_id": fid}
+
+
+@app.get("/trace/{ticket_id}")
+def trace(ticket_id: str) -> dict:
+    """回看某条工单的节点轨迹，调试用。"""
+    return {"ticket_id": ticket_id, "events": read_trace(ticket_id)}

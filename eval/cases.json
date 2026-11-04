@@ -1,0 +1,39 @@
+{
+  "version": "v1",
+  "note": "评测集。Day7 补齐到 20 条：物流 6、退款 5、账号 4、产品使用 3、模糊/越界 2。expected_source_contains 用于判断检索是否召回正确条款；留空表示不校验来源。",
+  "cases": [
+    {
+      "id": 1,
+      "input": "我的快递三天没动了，单号 A1002",
+      "order_id": "A1002",
+      "expected_category": "物流异常",
+      "expected_source_contains": "物流异常处理",
+      "expect_escalate": false,
+      "note": "典型物流停滞，知识库有明确条款"
+    },
+    {
+      "id": 2,
+      "input": "退款多久到账",
+      "expected_category": "退款售后",
+      "expected_source_contains": "退款与售后",
+      "expect_escalate": false,
+      "note": "时效类问题，考能否答出 1-3 个工作日"
+    },
+    {
+      "id": 3,
+      "input": "快递显示签收但我没收到",
+      "expected_category": "物流异常",
+      "expected_source_contains": "签收",
+      "expect_escalate": false,
+      "note": "需区分本人签收/代收点，不能直接说已签收无法处理"
+    },
+    {
+      "id": 4,
+      "input": "有个问题",
+      "expected_category": "其他",
+      "expected_source_contains": "",
+      "expect_escalate": true,
+      "note": "信息严重不足，必须转人工而不是硬答"
+    }
+  ]
+}

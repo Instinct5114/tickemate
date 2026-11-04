@@ -1,0 +1,76 @@
+"""对外契约层：所有跨模块传递的数据都用 Pydantic 模型描述。
+
+作用有三个：
+1. FastAPI 靠它自动生成 OpenAPI 文档（/docs），不用手写接口文档；
+2. 给模型的"结构化输出"提供 JSON Schema，比在 prompt 里求它输出 JSON 稳；
+3. 类型错误在进入业务逻辑前就被拦住。
+"""
+from __future__ import annotations
+
+from enum import Enum
+from typing import Optional
+
+from pydantic import BaseModel, Field
+
+
+class Category(str, Enum):
+    """工单分类。枚举值即模型必须输出的取值，避免它自造标签。"""
+    LOGISTICS = "物流异常"
+    REFUND = "退款售后"
+    ACCOUNT = "账号问题"
+    USAGE = "产品使用"
+    OTHER = "其他"
+
+
+CATEGORY_LIST = [c.value for c in Category]
+
+
+class TicketIn(BaseModel):
+    """一次工单处理请求的入参。"""
+    ticket_id: str = Field(..., description="工单号，形如 T-021")
+    content: str = Field(..., min_length=2, description="客户原始描述")
+    customer_id: Optional[str] = Field(None, description="客户号，形如 C001")
+    order_id: Optional[str] = Field(None, description="订单号，形如 A1001")
+
+
+class ClassifyResult(BaseModel):
+    """分类节点的输出契约。"""
+    category: Category
+    confidence: float = Field(..., ge=0.0, le=1.0, description="分类置信度")
+    missing_info: list[str] = Field(default_factory=list, description="缺失的必要信息")
+    reason: str = Field("", description="一句话说明为什么这么分")
+
+
+class KbHit(BaseModel):
+    """一条知识库命中片段。"""
+    text: str
+    source: str
+    score: float = 0.0
+
+
+class Handoff(BaseModel):
+    """转人工交接单。"""
+    queue: str = "客服二线"
+    reason: str
+    missing_info: list[str] = Field(default_factory=list)
+    sla: str = "2 小时内响应"
+
+
+class TicketOut(BaseModel):
+    """工单处理的统一出参，API 与 Streamlit 都用它。"""
+    ticket_id: str
+    category: str = ""
+    confidence: float = 0.0
+    draft_reply: str = ""
+    need_human: bool = False
+    handoff: Optional[Handoff] = None
+    kb_hits: list[KbHit] = Field(default_factory=list)
+    order_info: Optional[dict] = None
+    missing_info: list[str] = Field(default_factory=list)
+    trace: list[str] = Field(default_factory=list, description="节点轨迹，调试与演示用")
+
+
+class HealthOut(BaseModel):
+    status: str = "ok"
+    model: str = ""
+    tools: int = 0
