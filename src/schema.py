@@ -54,6 +54,7 @@ class Handoff(BaseModel):
     reason: str
     missing_info: list[str] = Field(default_factory=list)
     sla: str = "2 小时内响应"
+    suggested_opening: str = ""  # 建议开场话术，UI 转人工卡片展示用
 
 
 class TicketOut(BaseModel):
