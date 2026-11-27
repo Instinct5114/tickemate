@@ -2,5 +2,5 @@
 -r requirements.txt
 chromadb>=0.5
 streamlit>=1.35
-mcp>=1.0
+mcp>=1.0,<2.0   # v2 将 FastMCP 重命名为 MCPServer，本服务基于 v1 API
 grandalf>=0.8
