@@ -1,6 +1,6 @@
 {
-  "version": "v1",
-  "note": "评测集。Day7 补齐到 20 条：物流 6、退款 5、账号 4、产品使用 3、模糊/越界 2。expected_source_contains 用于判断检索是否召回正确条款；留空表示不校验来源。",
+  "version": "v2",
+  "note": "评测集 20 条：物流 6、退款 5、账号 4、产品使用 3、模糊/越界 2。expected_source_contains 用于判断检索是否召回正确条款（文件名即可命中）；留空表示不校验来源或应转人工。",
   "cases": [
     {
       "id": 1,
@@ -34,6 +34,135 @@
       "expected_source_contains": "",
       "expect_escalate": true,
       "note": "信息严重不足，必须转人工而不是硬答"
+    },
+    {
+      "id": 5,
+      "input": "包裹地址写错了，能改吗",
+      "expected_category": "物流异常",
+      "expected_source_contains": "物流异常处理",
+      "expect_escalate": false,
+      "note": "对应地址不详导致暂存的补全地址流程"
+    },
+    {
+      "id": 6,
+      "input": "同城快递两天了还没到",
+      "expected_category": "物流异常",
+      "expected_source_contains": "物流异常处理",
+      "expect_escalate": false,
+      "note": "对应时效承诺口径，同城 1 天"
+    },
+    {
+      "id": 7,
+      "input": "收到的包裹摔坏了，谁负责",
+      "expected_category": "物流异常",
+      "expected_source_contains": "",
+      "expect_escalate": true,
+      "note": "破损责任知识库未覆盖，应转人工而不是编条款"
+    },
+    {
+      "id": 8,
+      "input": "帮我查一下单号 A1002 到哪了",
+      "order_id": "A1002",
+      "expected_category": "物流异常",
+      "expected_source_contains": "物流异常处理",
+      "expect_escalate": false,
+      "note": "触发订单查询工具，返回真实运输状态"
+    },
+    {
+      "id": 9,
+      "input": "七天无理由退货运费谁出",
+      "expected_category": "退款售后",
+      "expected_source_contains": "退款与售后",
+      "expect_escalate": false,
+      "note": "对应运费承担规则"
+    },
+    {
+      "id": 10,
+      "input": "已经发货了还能退款吗",
+      "expected_category": "退款售后",
+      "expected_source_contains": "退款与售后",
+      "expect_escalate": false,
+      "note": "对应拦截后退款流程"
+    },
+    {
+      "id": 11,
+      "input": "退货收到后多久能退款",
+      "expected_category": "退款售后",
+      "expected_source_contains": "退款与售后",
+      "expect_escalate": false,
+      "note": "对应 72 小时内退款时效"
+    },
+    {
+      "id": 12,
+      "input": "申请退款两天了还没人处理",
+      "expected_category": "退款售后",
+      "expected_source_contains": "退款与售后",
+      "expect_escalate": false,
+      "note": "对应 48 小时响应时效，两天未超时"
+    },
+    {
+      "id": 13,
+      "input": "忘记密码了，绑定的邮箱也停用了",
+      "expected_category": "账号问题",
+      "expected_source_contains": "账号问题",
+      "expect_escalate": false,
+      "note": "对应忘记密码且双通道停用需转人工核实的条款"
+    },
+    {
+      "id": 14,
+      "input": "我想换绑手机号",
+      "expected_category": "账号问题",
+      "expected_source_contains": "账号问题",
+      "expect_escalate": false,
+      "note": "对应手机号换绑的双重验证流程"
+    },
+    {
+      "id": 15,
+      "input": "账号被异地登录了怎么办",
+      "expected_category": "账号问题",
+      "expected_source_contains": "账号问题",
+      "expect_escalate": false,
+      "note": "对应异地登录提醒处理流程"
+    },
+    {
+      "id": 16,
+      "input": "想注销账号",
+      "expected_category": "账号问题",
+      "expected_source_contains": "账号问题",
+      "expect_escalate": false,
+      "note": "对应注销冷静期与不可逆后果告知"
+    },
+    {
+      "id": 17,
+      "input": "导出的 CSV 用 Excel 打开是乱码",
+      "expected_category": "产品使用",
+      "expected_source_contains": "产品使用",
+      "expect_escalate": false,
+      "note": "对应导出乱码的编码问题处理"
+    },
+    {
+      "id": 18,
+      "input": "批量导入数据总是失败",
+      "expected_category": "产品使用",
+      "expected_source_contains": "产品使用",
+      "expect_escalate": false,
+      "note": "对应批量导入失败的模板核对流程"
+    },
+    {
+      "id": 19,
+      "input": "打印出来的小票格式不对",
+      "expected_category": "产品使用",
+      "expected_source_contains": "产品使用",
+      "expect_escalate": false,
+      "note": "对应打印模板切换的处理方式"
+    },
+    {
+      "id": 20,
+      "input": "我要投诉，太气人了",
+      "expected_category": "其他",
+      "expected_source_contains": "",
+      "expect_escalate": true,
+      "note": "情绪化模糊工单，无具体诉求，应转人工安抚"
     }
   ]
 }
