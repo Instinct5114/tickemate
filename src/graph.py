@@ -84,9 +84,13 @@ def _checkpointer():
     if os.getenv("CHECKPOINTER", "auto") == "memory":
         return MemorySaver()
     try:
+        import sqlite3
+
         from langgraph.checkpoint.sqlite import SqliteSaver
 
-        return SqliteSaver.from_conn_string(settings.sqlite_path)
+        os.makedirs(os.path.dirname(os.path.abspath(settings.sqlite_path)), exist_ok=True)
+        # from_conn_string() 在新版返回上下文管理器而非实例，直接传 conn 才兼容
+        return SqliteSaver(sqlite3.connect(settings.sqlite_path, check_same_thread=False))
     except Exception:  # noqa: BLE001
         return MemorySaver()
 
