@@ -33,8 +33,16 @@
 - `on_event("startup")` 在新版 FastAPI 已弃用，后面要改成 lifespan。
 - `draw_ascii()` 需要额外装 `grandalf`，已做异常兜底。
 
-**待办**
+**后续完成（Day 1–9 全部收尾）**
 
-- [ ] 关键词检索召回无关条款（Day 3 用向量检索解决）
-- [ ] 反馈回流尚未接入 few-shot（Day 7）
-- [ ] 评测集目前 4 条，需补到 20 条（Day 7）
+- [x] Day 3：Chroma 向量检索 + 切分调优，装不上自动降级关键词
+- [x] Day 4：接入真实模型分类 / 草稿生成 / 自主工具调用（`USE_LLM=1`）
+- [x] Day 5：置信度路由 + 多轮记忆 + 反馈回流
+- [x] Day 6：FastAPI 5 端点 + Streamlit 控制台 + trace 轨迹
+- [x] Day 7：评测集补齐到 20 条 + 17 项回归测试全绿
+- [x] Day 8：MCP Server（2 工具）+ Docker Compose 验证 + README 收尾
+- [x] Day 9：全量回归，测试 / 评测 / API / MCP / UI / Docker 逐项验收通过
+
+**可选优化（非阻断）**
+
+- [ ] 反馈自动拼进 few-shot 提示词
