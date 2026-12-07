@@ -67,6 +67,10 @@ class TicketOut(BaseModel):
     handoff: Optional[Handoff] = None
     kb_hits: list[KbHit] = Field(default_factory=list)
     order_info: Optional[dict] = None
+    customer_info: Optional[dict] = Field(
+        default=None,
+        description="客户画像（等级/历史工单数/VIP），供客服坐席侧边栏展示",
+    )
     missing_info: list[str] = Field(default_factory=list)
     trace: list[str] = Field(default_factory=list, description="节点轨迹，调试与演示用")
 

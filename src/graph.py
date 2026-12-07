@@ -132,6 +132,12 @@ def run_ticket(
         init_state,
         config={"configurable": {"thread_id": thread_id or ticket_id}},
     )
+    # 客户画像随单返回：客服坐席需要看到"这是谁"才能定处理策略，
+    # 与订单信息同属坐席侧边栏的上下文，不属于 Agent 决策链路。
+    customer_info = None
+    if customer_id:
+        from .db import query_customer
+        customer_info = query_customer(customer_id)
     return TicketOut(
         ticket_id=ticket_id,
         category=result.get("category", ""),
@@ -141,6 +147,7 @@ def run_ticket(
         handoff=Handoff(**result["handoff"]) if result.get("handoff") else None,
         kb_hits=[KbHit(**h) for h in result.get("kb_hits", [])],
         order_info=result.get("order_info"),
+        customer_info=customer_info,
         missing_info=result.get("missing_info", []),
         trace=result.get("trace", []),
     )

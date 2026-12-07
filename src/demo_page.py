@@ -173,6 +173,10 @@ DEMO_HTML = r"""<!DOCTYPE html>
             <div id="kb"></div>
           </div>
           <div class="sec">
+            <h3>👤 客户画像（坐席上下文）</h3>
+            <div class="kv" id="cust"></div>
+          </div>
+          <div class="sec">
             <h3>📦 订单信息（工具调用）</h3>
             <div class="kv" id="order"></div>
           </div>
@@ -321,9 +325,15 @@ function render(d){
   const o = d.order_info;
   $('order').innerHTML = o ? Object.entries({
       '订单号':o.order_id,'客户号':o.customer_id,'状态':o.status,
-      '金额':o.amount!=null?('¥'+o.amount):'—','最近轨迹':o.last_trace
+      '金额':o.amount!=null?('¥'+o.amount):'—','发货时间':o.shipped_at||'—','最近轨迹':o.last_trace
     }).map(([k,v])=>'<div class="k">'+k+'</div><div class="v">'+esc(v==null?'—':v)+'</div>').join('')
-    : '<div class="v" style="color:var(--sub)">未调用订单工具</div>';
+    : '<div class="v" style="color:var(--sub)">未调用订单工具（工单未提订单号）</div>';
+  const c = d.customer_info;
+  $('cust').innerHTML = c ? Object.entries({
+      '客户号':c.customer_id,'等级':c.level,'历史工单':c.ticket_count+' 条',
+      'VIP':c.vip?'是（优先处理）':'否'
+    }).map(([k,v])=>'<div class="k">'+k+'</div><div class="v">'+esc(v==null?'—':v)+'</div>').join('')
+    : '<div class="v" style="color:var(--sub)">未提供客户号</div>';
   $('trace').innerHTML = (d.trace||[]).map(t=>'<li>'+esc(t)+'</li>').join('');
 }
 function handoffHtml(h){
