@@ -46,8 +46,12 @@ REQUIRED_INFO = {
 }
 
 
-def _rule_classify(content: str) -> ClassifyResult:
-    """离线分类：按关键词命中数打分。仅用于跑通链路，Day4 会被 LLM 取代。"""
+def _rule_classify(content: str, has_order: bool = False) -> ClassifyResult:
+    """离线分类：按关键词命中数打分。仅用于跑通链路，Day4 会被 LLM 取代。
+
+    has_order：订单号可能来自登录态/工单系统（state 里的 order_id），
+    不只在文本里。之前只看文本，导致"订单明明已在系统里"仍追问订单号。
+    """
     best, best_hits = Category.OTHER.value, 0
     for cat, words in RULES:
         hits = sum(1 for w in words if w in content)
@@ -57,7 +61,8 @@ def _rule_classify(content: str) -> ClassifyResult:
         return ClassifyResult(category=Category.OTHER, confidence=0.3,
                               missing_info=["问题类型的具体描述"], reason="无关键词命中")
     confidence = min(0.5 + 0.15 * best_hits, 0.85)
-    missing = [i for i in REQUIRED_INFO.get(best, []) if i == "订单号" and not _has_order_id(content)]
+    missing = [i for i in REQUIRED_INFO.get(best, [])
+               if not (i == "订单号" and (has_order or _has_order_id(content)))]
     return ClassifyResult(category=Category(best), confidence=round(confidence, 2),
                           missing_info=missing, reason=f"命中 {best_hits} 个关键词")
 
@@ -94,15 +99,21 @@ def classify_node(state: dict) -> dict:
             llm = get_llm()
             few_shot = [(f["ai_draft"][:60], f["human_reply"][:60])
                         for f in recent_feedback(3)]
+            # 分类前先取订单/客户详情：客户已登录、订单就在系统里，
+            # 让模型看着数据判断，而不是反问客户"请补订单号"。
+            oid = state.get("order_id", "")
+            cid = state.get("customer_id", "")
+            o_info = query_order(oid) if oid else None
+            c_info = query_customer(cid) if cid else None
             msgs = build_classify_messages(
-                content, state.get("order_id", ""), state.get("customer_id", ""), few_shot
+                content, oid, cid, few_shot, order_info=o_info, customer_info=c_info
             )
             result = llm.with_structured_output(ClassifyResult).invoke(msgs)
         except Exception as e:  # noqa: BLE001
             log("warning", "分类 LLM 调用失败，降级规则分类", error=str(e))
-            result = _rule_classify(content)
+            result = _rule_classify(content, has_order=bool(state.get("order_id")))
     else:
-        result = _rule_classify(content)
+        result = _rule_classify(content, has_order=bool(state.get("order_id")))
 
     trace_event(state.get("ticket_id", ""), "classify_done",
                 category=result.category.value, confidence=result.confidence)

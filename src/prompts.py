@@ -52,17 +52,46 @@ CLASSIFY_PROMPT = ChatPromptTemplate.from_messages(
 
 
 def build_classify_messages(content: str, order_id: str = "", customer_id: str = "",
-                            few_shot: list[tuple[str, str]] | None = None):
-    """组装分类消息。few_shot 来自人工反馈回流（Day7 启用）。"""
+                            few_shot: list[tuple[str, str]] | None = None,
+                            order_info: dict | None = None,
+                            customer_info: dict | None = None):
+    """组装分类消息。few_shot 来自人工反馈回流（Day7 启用）。
+
+    订单/客户上下文必须带"内容"而不只是编号：只说"订单号 A1002"，
+    模型无从判断这单到底怎么了，只能反问客户要单号——这正是真实
+    试用时暴露的问题（客户明明已登录、订单就在系统里）。
+    """
     msgs = [SystemMessage(CLASSIFY_SYSTEM.format(categories="、".join(CATEGORY_LIST)))]
     for q, a in few_shot or []:
         msgs.append(HumanMessage(q))
         msgs.append(AIMessage(a))
-    msgs.append(
-        HumanMessage(
-            f"客户描述：{content}\n订单号：{order_id or '未提供'}\n客户号：{customer_id or '未提供'}"
-        )
-    )
+    ctx = [f"客户描述：{content}"]
+    if order_id:
+        ctx.append(f"订单号：{order_id}")
+        if order_info:
+            ctx.append(
+                "订单详情：状态「{s}」，金额 ¥{a}，发货时间 {t}，最新轨迹：{tr}".format(
+                    s=order_info.get("status", "未知"),
+                    a=order_info.get("amount", "—"),
+                    t=order_info.get("shipped_at") or "—",
+                    tr=order_info.get("last_trace") or "无",
+                )
+            )
+    else:
+        ctx.append("订单号：未提供")
+    if customer_id:
+        ctx.append(f"客户号：{customer_id}")
+        if customer_info:
+            ctx.append(
+                "客户画像：{lv}会员，历史工单 {n} 条{vip}".format(
+                    lv=customer_info.get("level", "未知"),
+                    n=customer_info.get("ticket_count", 0),
+                    vip="，VIP 优先" if customer_info.get("vip") else "",
+                )
+            )
+    else:
+        ctx.append("客户号：未提供")
+    msgs.append(HumanMessage("\n".join(ctx)))
     return msgs
 
 

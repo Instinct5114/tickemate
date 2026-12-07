@@ -160,6 +160,7 @@ DEMO_HTML = r"""<!DOCTYPE html>
             <span class="conf">置信度 <b id="conf">—</b></span>
             <span class="badge amber" id="route" style="display:none">转人工</span>
           </div>
+          <div id="ctx-line" style="font-size:12px;color:var(--sub);margin-top:10px;padding:8px 11px;background:#f8fafb;border:1px solid var(--line);border-radius:8px"></div>
           <div class="sec">
             <h3>✉️ 回复草稿</h3>
             <div class="draft" id="draft"></div>
@@ -199,6 +200,16 @@ DEMO_HTML = r"""<!DOCTYPE html>
           <div class="s">7×24 在线 · 通常 10 秒内回复 · 疑难问题转人工</div>
         </div>
       </div>
+      <div id="login-bar" style="padding:10px 16px;background:#f8fafb;border-bottom:1px solid var(--line);font-size:12px;color:var(--sub);display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+        <span>👤 当前登录</span>
+        <select id="login-user" onchange="onUserChange()" style="border:1px solid var(--line);border-radius:7px;padding:4px 8px;font:inherit;font-size:12px;color:var(--ink);background:#fff">
+          <option value="C002">C002 · 金牌会员</option>
+          <option value="C001">C001 · 普通会员</option>
+          <option value="C003">C003 · 银牌会员</option>
+        </select>
+        <span>关联订单</span>
+        <select id="login-order" style="border:1px solid var(--line);border-radius:7px;padding:4px 8px;font:inherit;font-size:12px;color:var(--ink);background:#fff"></select>
+      </div>
       <div class="chat-body" id="chat-body">
         <div class="bubble bot">您好，我是智能客服小 T，请问有什么可以帮您？</div>
       </div>
@@ -222,6 +233,19 @@ function switchView(v){
 }
 
 /* ---------------- 用户视角：聊天 ---------------- */
+// 模拟登录态：真实产品里这些由登录会话注入，这里用种子数据模拟。
+// 切换客户时联动其名下订单，让"用户带着身份和订单来咨询"这件事可见。
+const USER_ORDERS = {
+  C001: [{id:'A1001',s:'已签收'},{id:'A1023',s:'已签收'}],
+  C002: [{id:'A1002',s:'运输中'},{id:'A1004',s:'已发货'},{id:'A1018',s:'已退货'},{id:'A1031',s:'派送失败'}],
+  C003: [{id:'A1003',s:'异常'},{id:'A1020',s:'拦截中'},{id:'A1030',s:'运输中'},{id:'A1041',s:'已发货'}]
+};
+function onUserChange(){
+  const cid = $('login-user').value;
+  $('login-order').innerHTML = (USER_ORDERS[cid]||[])
+    .map(o=>`<option value="${o.id}">${o.id} · ${o.s}</option>`).join('');
+}
+onUserChange();  // 初始化订单下拉
 let userTurn = 0;
 function bubble(cls, text){
   const b = document.createElement('div');
@@ -249,12 +273,28 @@ async function sendUser(){
   bubble('me', text);
   const t = typingBubble();
   try{
+    // 登录态随消息带给 Agent：客户号 + 当前关联订单。
+    // 真实产品里这两项来自会话，不是用户每条消息手打。
+    const cid = $('login-user').value;
+    const oid = $('login-order').value;
     const r = await fetch('/tickets/process', {method:'POST',
       headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({ticket_id:'U-'+String(Date.now()).slice(-8), content:text})});
+      body: JSON.stringify({ticket_id:'U-'+String(Date.now()).slice(-8), content:text,
+        customer_id:cid, order_id:oid})});
     const d = await r.json();
     if(myTurn !== userTurn) return;   // 已切换到新对话，丢弃过期结果
     t.remove();
+    // 把"带入的上下文"显性化，让客户知道客服已经看到自己的订单
+    if((d.customer_info||d.order_info)){
+      let bits=[];
+      if(d.customer_info) bits.push(d.customer_info.level+'会员');
+      if(d.order_info) bits.push('订单'+d.order_info.order_id+'（'+d.order_info.status+'）');
+      const ctx=document.createElement('div');
+      ctx.className='notice';
+      ctx.textContent='🔒 已识别：'+bits.join(' · ');
+      $('chat-body').appendChild(ctx);
+      $('chat-body').scrollTop=1e6;
+    }
     if(d.need_human){
       bubble('bot', d.draft_reply || '');
       const n = document.createElement('div');
@@ -313,6 +353,12 @@ function render(d){
   const route = $('route');
   if(d.need_human){ route.style.display='inline-flex'; }
   else{ route.style.display='none'; }
+  const ctxBits = [];
+  if(d.customer_info) ctxBits.push('客户 '+d.customer_info.customer_id+'（'+d.customer_info.level+'，历史 '+d.customer_info.ticket_count+' 单）');
+  if(d.order_info) ctxBits.push('订单 '+d.order_info.order_id+'（'+d.order_info.status+'，¥'+d.order_info.amount+'）');
+  $('ctx-line').textContent = ctxBits.length
+    ? '📥 本次带入 Agent 的上下文：'+ctxBits.join('　｜　')
+    : '📥 本次未带入订单/客户上下文（工单未提供订单号与客户号）';
   $('draft').textContent = d.draft_reply || '（无草稿）';
   if(d.need_human && d.handoff){
     $('handoff-sec').style.display='block';

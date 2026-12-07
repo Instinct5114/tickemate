@@ -12,6 +12,8 @@ from langgraph.graph.message import add_messages
 class TicketState(TypedDict, total=False):
     ticket_id: str
     raw_text: str                    # 脱敏后的工单原文
+    customer_id: str                 # 客户号（登录态/工单系统带入）
+    order_id: str                    # 订单号（登录态/工单系统带入，或从原文提取）
     messages: Annotated[list[BaseMessage], add_messages]
     category: str                    # 分类结果
     confidence: float                # 置信度 0–1
