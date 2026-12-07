@@ -115,11 +115,23 @@ def classify_node(state: dict) -> dict:
 
 
 def retrieve_node(state: dict) -> dict:
-    """检索节点：查知识库 + 查订单。这两个工具今天就是真实现。"""
+    """检索节点：查知识库 + 查订单。这两个工具今天就是真实现。
+
+    多查询融合：客户原文又长又口语，bigram 重合度会被无关内容稀释
+    （真实工单比评测短句啰嗦得多）；分类类别名是浓缩主题词，两路
+    合并取并集，兜底检索的召回稳定性显著提升。
+    """
     tid = state.get("ticket_id", "")
     content = state["raw_text"]
 
     hits = search_kb(content)
+    category = state.get("category", "")
+    if category:
+        seen = {h.source for h in hits}
+        for h in search_kb(category):
+            if h.source not in seen:
+                hits.append(h)
+    hits = hits[: settings.top_k]
     order_info = None
     oid = state.get("order_id") or (re.search(r"[Aa]\d{4}", content).group(0)
                                     if _has_order_id(content) else None)

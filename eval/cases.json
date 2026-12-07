@@ -55,9 +55,9 @@
       "id": 7,
       "input": "收到的包裹摔坏了，谁负责",
       "expected_category": "物流异常",
-      "expected_source_contains": "",
-      "expect_escalate": true,
-      "note": "破损责任知识库未覆盖，应转人工而不是编条款"
+      "expected_source_contains": "物流异常处理",
+      "expect_escalate": false,
+      "note": "知识库 v0.3 已新增包裹破损处理条款，应正常作答并引用物流异常处理.md（原预期转人工基于旧知识库，已随知识库演进更新）"
     },
     {
       "id": 8,
