@@ -214,7 +214,11 @@ def draft_node(state: dict) -> dict:
 
 
 def _template_draft(state: dict, hits: list[KbHit]) -> str:
-    """离线草稿：把最相关片段的第一句改写成客服话术。没什么文采，但结构完整。"""
+    """离线草稿：把最相关片段的第一句改写成客服话术。没什么文采，但结构完整。
+
+    输出规范与 LLM 版一致：自然段落、无 Markdown 符号、不带来源标注；
+    来源写入 trace 供内部追溯（kb_hits 与 /trace 接口均可查）。
+    """
     category = state.get("category", "该问题")
     first = hits[0].text.split("\n")[-1][:80] if hits else ""
     base = f"您好，关于您反馈的{category}问题，我们已收到并开始核实。"
@@ -228,7 +232,8 @@ def _template_draft(state: dict, hits: list[KbHit]) -> str:
     else:
         base += "我们会在 2 小时内给您明确答复。"
     if hits:
-        base += f"[来源：{hits[0].source}]"
+        trace_event(state.get("ticket_id", ""), "kb_source",
+                    source=hits[0].source)
     return base
 
 

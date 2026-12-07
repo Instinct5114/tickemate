@@ -72,6 +72,32 @@ DEMO_HTML = r"""<!DOCTYPE html>
   .spin{display:inline-block;width:14px;height:14px;border:2px solid rgba(255,255,255,.4);border-top-color:#fff;border-radius:50%;animation:sp .7s linear infinite;vertical-align:-2px;margin-right:7px}
   @keyframes sp{to{transform:rotate(360deg)}}
   @media(max-width:860px){.grid{grid-template-columns:1fr}}
+  /* ---- 视角切换 ---- */
+  .tabs{display:flex;gap:8px;margin:0 0 20px}
+  .tab{border:1px solid var(--line);background:#fff;color:var(--sub);border-radius:10px;padding:9px 18px;font-size:13px;font-weight:700;cursor:pointer;transition:.15s}
+  .tab.active{background:var(--brand);border-color:var(--brand);color:#fff}
+  .view{display:none}
+  .view.show{display:block}
+  /* ---- 用户视角：聊天窗口 ---- */
+  .chat-card{max-width:640px;margin:0 auto}
+  .chat-head{background:linear-gradient(135deg,var(--brand),var(--brand2));color:#fff;padding:16px 20px;display:flex;align-items:center;gap:12px}
+  .chat-head .ava{width:38px;height:38px;border-radius:50%;background:rgba(255,255,255,.25);display:flex;align-items:center;justify-content:center;font-size:18px}
+  .chat-head .t{font-size:15px;font-weight:700}
+  .chat-head .s{font-size:11px;opacity:.85;margin-top:2px}
+  .chat-body{padding:20px;min-height:300px;display:flex;flex-direction:column;gap:12px;background:var(--bg,#f7f8fa)}
+  .bubble{max-width:82%;padding:11px 14px;border-radius:14px;font-size:13.5px;white-space:pre-wrap;word-break:break-word}
+  .bubble.me{align-self:flex-end;background:#d3ecd9;border-bottom-right-radius:4px;color:#17291d}
+  .bubble.bot{align-self:flex-start;background:#fff;border:1px solid var(--line);border-bottom-left-radius:4px}
+  .bubble.bot.typing{display:flex;gap:5px;align-items:center;padding:14px 16px}
+  .dot{width:7px;height:7px;border-radius:50%;background:#b6bec9;animation:bl 1.2s infinite}
+  .dot:nth-child(2){animation-delay:.2s}
+  .dot:nth-child(3){animation-delay:.4s}
+  @keyframes bl{0%,60%,100%{opacity:.3}30%{opacity:1}}
+  .chat-input{display:flex;gap:10px;padding:14px;border-top:1px solid var(--line);background:#fff}
+  .chat-input input{flex:1}
+  .chat-input button{background:var(--brand);color:#fff;border:none;border-radius:9px;padding:0 20px;font-size:13px;font-weight:700;cursor:pointer}
+  .chat-input button:disabled{opacity:.6}
+  .notice{align-self:center;background:#fff4d6;color:var(--amber);font-size:12px;border-radius:9px;padding:7px 14px;max-width:85%}
 </style>
 </head>
 <body>
@@ -92,6 +118,12 @@ DEMO_HTML = r"""<!DOCTYPE html>
     <span class="chip"><b>SQLite</b> 多轮记忆</span>
   </div>
 
+  <div class="tabs">
+    <button class="tab active" id="tab-staff" onclick="switchView('staff')">🛠 客服工作台</button>
+    <button class="tab" id="tab-user" onclick="switchView('user')">💬 用户门户</button>
+  </div>
+
+  <div class="view show" id="view-staff">
   <div class="grid">
     <div class="card">
       <h2><span class="n">1</span>提交一张工单</h2>
@@ -152,11 +184,90 @@ DEMO_HTML = r"""<!DOCTYPE html>
       </div>
     </div>
   </div>
+  </div>
+
+  <div class="view" id="view-user">
+    <div class="card chat-card">
+      <div class="chat-head">
+        <div class="ava">🤖</div>
+        <div>
+          <div class="t">智能客服小 T</div>
+          <div class="s">7×24 在线 · 通常 10 秒内回复 · 疑难问题转人工</div>
+        </div>
+      </div>
+      <div class="chat-body" id="chat-body">
+        <div class="bubble bot">您好，我是智能客服小 T，请问有什么可以帮您？</div>
+      </div>
+      <div class="chat-input">
+        <input id="chat-msg" placeholder="描述您遇到的问题，如：我的快递三天没更新了" onkeydown="if(event.key==='Enter')sendUser()">
+        <button id="chat-send" onclick="sendUser()">发送</button>
+      </div>
+    </div>
+  </div>
+
   <div class="foot">Tickemate · LangGraph 7 节点 · 17 项测试 · 20 条评测集 · 离线兜底可运行</div>
 </div>
 
 <script>
 const $ = id => document.getElementById(id);
+function switchView(v){
+  $('view-staff').classList.toggle('show', v==='staff');
+  $('view-user').classList.toggle('show', v==='user');
+  $('tab-staff').classList.toggle('active', v==='staff');
+  $('tab-user').classList.toggle('active', v==='user');
+}
+
+/* ---------------- 用户视角：聊天 ---------------- */
+let userTurn = 0;
+function bubble(cls, text){
+  const b = document.createElement('div');
+  b.className = 'bubble ' + cls;
+  b.textContent = text;
+  $('chat-body').appendChild(b);
+  $('chat-body').scrollTop = 1e6;
+  return b;
+}
+function typingBubble(){
+  const b = document.createElement('div');
+  b.className = 'bubble bot typing';
+  b.innerHTML = '<span class="dot"></span><span class="dot"></span><span class="dot"></span>';
+  $('chat-body').appendChild(b);
+  $('chat-body').scrollTop = 1e6;
+  return b;
+}
+async function sendUser(){
+  const text = $('chat-msg').value.trim();
+  if(!text) return;
+  $('chat-msg').value = '';
+  const btn = $('chat-send');
+  btn.disabled = true;
+  const myTurn = ++userTurn;
+  bubble('me', text);
+  const t = typingBubble();
+  try{
+    const r = await fetch('/tickets/process', {method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ticket_id:'U-'+String(Date.now()).slice(-8), content:text})});
+    const d = await r.json();
+    if(myTurn !== userTurn) return;   // 已切换到新对话，丢弃过期结果
+    t.remove();
+    if(d.need_human){
+      bubble('bot', d.draft_reply || '');
+      const n = document.createElement('div');
+      n.className = 'notice';
+      n.textContent = '⚠️ 您的问题已转交人工客服，工作时间内 2 小时内回复您';
+      $('chat-body').appendChild(n);
+    }else{
+      bubble('bot', d.draft_reply || '已收到您的问题，正在为您核实。');
+    }
+  }catch(e){
+    t.remove();
+    bubble('bot', '网络开小差了，请稍后再试一次。');
+  }finally{
+    btn.disabled = false;
+  }
+}
+
 const EXAMPLES = {
   "物流异常": {cid:"C001", oid:"A1001", text:"你好，我的订单 A1001 显示已发货，但是物流信息三天没更新了，能帮我查一下吗？"},
   "退款":     {cid:"C002", oid:"", text:"我上周买的商品想申请退款，请问多久能到账？需要我做什么？"},

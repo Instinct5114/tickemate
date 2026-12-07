@@ -63,13 +63,23 @@ def load_kb_chunks(kb_dir: str | None = None) -> list[dict]:
 
 # ------------------------------------------------------------------ 关键词兜底
 
-def _keyword_score(query: str, text: str) -> float:
-    """中文没有空格分词，用二元组（bigram）重合度近似语义相关度。"""
+def _keyword_score(query: str, text: str, title: str = "") -> float:
+    """中文没有空格分词，用二元组（bigram）重合度近似语义相关度。
+
+    标题（来源锚点，如"退款与售后.md#退款到账时间"）单独加权：
+    标题命中的查询词往往正是这条片段的主题，比散落在长正文里的
+    偶然重合更能说明相关性。
+    """
     q = {query[i : i + 2] for i in range(len(query) - 1)} or set(query)
-    t = {text[i : i + 2] for i in range(len(text) - 1)}
     if not q:
         return 0.0
-    return len(q & t) / len(q)
+    t = {text[i : i + 2] for i in range(len(text) - 1)}
+    body = len(q & t) / len(q)
+    if not title:
+        return body
+    h = {title[i : i + 2] for i in range(len(title) - 1)}
+    title_score = len(q & h) / len(q)
+    return 0.7 * body + 0.3 * title_score
 
 
 class KeywordIndex:
@@ -81,7 +91,7 @@ class KeywordIndex:
     def search(self, query: str, top_k: int = 3) -> list[KbHit]:
         scored = [
             KbHit(text=c["text"], source=c["source"],
-                  score=round(_keyword_score(query, c["text"]), 3))
+                  score=round(_keyword_score(query, c["text"], c.get("source", "")), 3))
             for c in self.chunks
         ]
         scored = [s for s in scored if s.score > 0.12]
