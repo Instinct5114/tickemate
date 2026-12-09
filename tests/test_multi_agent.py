@@ -91,8 +91,10 @@ def test_account_expert_cannot_bind_order_tool():
     """账号专家不该有查订单的权限——越权读取订单金额是从工具绑定层挡住的。"""
     fake = FakeLLM(ClassifyResult(category=Category.ACCOUNT, confidence=0.9,
                                   missing_info=[]), ["草稿"], [])
+    # 带 customer_id 才会进入"绑定工具"分支（无任何上下文时 act 直接跳过）
     state = {"ticket_id": "MA-T2", "raw_text": "登录不上", "category": "账号问题",
-             "assigned_expert": "account", "trace": [], "messages": []}
+             "assigned_expert": "account", "customer_id": "C002",
+             "trace": [], "messages": []}
     with patch("src.nodes.settings.use_llm", True), patch("src.nodes.get_llm", return_value=fake):
         act_node(state)
     assert "get_order_status" not in fake.bound_tools
@@ -104,7 +106,8 @@ def test_usage_expert_only_has_kb_tool():
     fake = FakeLLM(ClassifyResult(category=Category.USAGE, confidence=0.9,
                                   missing_info=[]), ["草稿"], [])
     state = {"ticket_id": "MA-T3", "raw_text": "导出报错", "category": "产品使用",
-             "assigned_expert": "usage", "trace": [], "messages": []}
+             "assigned_expert": "usage", "customer_id": "C002",
+             "trace": [], "messages": []}
     with patch("src.nodes.settings.use_llm", True), patch("src.nodes.get_llm", return_value=fake):
         act_node(state)
     assert fake.bound_tools == ["search_knowledge_base"]
@@ -183,3 +186,17 @@ def test_main_graph_wires_triage_experts_and_review():
     nodes = set(build_graph().get_graph().nodes.keys())
     assert {"triage", "review"} <= nodes
     assert {f"expert_{s.key}" for s in EXPERTS.values()} <= nodes
+
+
+def test_act_skips_llm_when_no_context_available():
+    """无客户号也无订单号时，工具无事可做，必须跳过而不是白跑一次模型。
+
+    多 Agent 把每单 LLM 调用从 3 次抬到 4 次，这类确定无效的调用要收敛掉。
+    """
+    state = {"ticket_id": "MA-SKIP", "raw_text": "退款多久到账",
+             "category": "退款售后", "assigned_expert": "refund",
+             "trace": [], "messages": []}
+    with patch("src.nodes.settings.use_llm", True), patch("src.nodes.get_llm") as mock_llm:
+        out = act_node(state)
+    assert not mock_llm.return_value.bind_tools.called, "不该绑定工具、不该调用模型"
+    assert any("跳过自主调用" in t for t in out["trace"])

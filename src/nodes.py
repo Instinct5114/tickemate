@@ -232,6 +232,14 @@ def act_node(state: dict) -> dict:
         return {}
 
     tid = state.get("ticket_id", "")
+    # 没有客户号也没有订单号时，工具集里只剩知识库检索，而 retrieve 刚刚已经查过；
+    # 再让模型跑一轮只会重复检索，白花一次调用。多 Agent 把每单 LLM 调用数
+    # 从 3 次抬到 4 次，这类"确定无事可做"的环节必须收敛掉。
+    if not state.get("customer_id") and not state.get("order_id"):
+        metric_inc("tickemate_llm_calls_total", {"stage": "act_skipped"})
+        return {"trace": state.get("trace", []) + [
+            "工具：无客户/订单上下文，跳过自主调用（省一次模型调用）"]}
+
     spec = EXPERTS.get(state.get("assigned_expert", ""))
     allowed = set(spec.tools) if spec else {t.name for t in ALL_TOOLS}
     tools = [t for t in ALL_TOOLS if t.name in allowed] or ALL_TOOLS

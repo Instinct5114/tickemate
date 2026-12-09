@@ -58,10 +58,20 @@ if st.button("🚀 提交处理", type="primary"):
 
     st.session_state["last"] = out
 
-    col1, col2, col3 = st.columns(3)
+    col1, col2, col3, col4 = st.columns(4)
     col1.metric("分类", out["category"] or "-")
-    col2.metric("置信度", f"{out['confidence']:.2f}")
-    col3.metric("是否转人工", "是" if out["need_human"] else "否")
+    col2.metric("派单专家", out.get("expert_name") or "-")
+    col3.metric("置信度", f"{out['confidence']:.2f}")
+    col4.metric("是否转人工", "是" if out["need_human"] else "否")
+
+    rounds = out.get("review_history") or []
+    if rounds:
+        st.caption("审核 Agent：" + " → ".join(
+            f"第{r['round']}轮 {'通过' if r['passed'] else '打回'}"
+            for r in rounds))
+        for r in rounds:
+            if r["issues"]:
+                st.warning(f"第{r['round']}轮问题：" + "；".join(r["issues"]))
 
     with st.expander("🧭 节点轨迹", expanded=True):
         for t in out["trace"]:
