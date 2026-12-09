@@ -140,15 +140,23 @@ def main() -> int:
     _banner("第五幕 · 审核 Agent 打回重写（生成与审核分离）",
             "看 review_history：每轮谁判的、判了什么、有没有被打回")
 
-    d = process("D9", "退款要几天到账，能不能加急", "C002", "A1002")
-    print(f"\n  工单：退款要几天到账，能不能加急")
-    for r in d.get("review_history") or []:
-        flag = "通过" if r["passed"] else "打回重写"
-        print(f"    第 {r['round']} 轮 [{r.get('method')}] {flag}"
-              f"  问题={r.get('issues') or '无'}")
-    print(f"  最终草稿：{(d.get('draft_reply') or '')[:150]}")
+    # 两条工单对比着看才有意义：
+    #   一条是"答得对就放行"（审核不是见草稿就挑刺）；
+    #   一条是"越界承诺必须拦"（AI 无权答应的赔付，两轮都过不了就转人工）。
+    for tid, text, cust, oid, note in [
+        ("D9", "退款要几天到账，能不能加急", "C002", "A1002", "规范内答复，应当放行或一轮后通过"),
+        ("D9B", "我这个是不是能赔 500？", "C007", "A1008", "越界赔付承诺，应当打回；两轮不合格转人工"),
+    ]:
+        d = process(tid, text, cust, oid)
+        print(f"\n  工单：{text}（{note}）")
+        for r in d.get("review_history") or []:
+            flag = "通过" if r["passed"] else "打回重写"
+            print(f"    第 {r['round']} 轮 [{r.get('method')}] {flag}"
+                  f"  问题={r.get('issues') or '无'}")
+        _row("最终结论", "→ 转人工" if d["need_human"] else "→ 自动处理")
+        print(f"  最终草稿：{(d.get('draft_reply') or '')[:150]}")
     if not settings.use_llm:
-        print("  （离线模式审核走规则版，不会打回；要看真实打回请设 USE_LLM=1）")
+        print("\n  （离线模式审核走规则版，不会打回；要看真实打回请设 USE_LLM=1）")
 
     # ---------------------------------------------------------------- 第六幕
     _banner("第六幕 · 缓存与 PII 脱敏",
@@ -158,6 +166,10 @@ def main() -> int:
     d = process("D11", "发票怎么开", None, None)
     stats = client.get("/health").json()["cache"]
     _row("缓存统计", json.dumps(stats, ensure_ascii=False))
+    if not settings.use_llm:
+        # 离线模式草稿走模板拼接，成本为零，缓存没有意义——代码里就只在
+        # LLM 分支读写缓存。这里必须说清楚，否则看到全 0 会误判"缓存坏了"。
+        _row("说明", "离线模式不读写缓存（模板零成本），看命中率请设 USE_LLM=1")
 
     d = process("D12", "我手机号 13812345678，身份证 110101199001011234，帮我改收货地址", "C002")
     draft = d.get("draft_reply") or ""

@@ -85,6 +85,35 @@ def _keyword_score(query: str, text: str, title: str = "") -> float:
     return 0.7 * body + 0.3 * title_score
 
 
+# 长句稀释的补丁参数（实测出来的，不是拍脑袋）：
+#
+#   查询"我的快递三天没动了，单号 A1002，到底什么时候能到"共 25 字，
+#   与"快递停滞超过 48 小时"只有 2 个 bigram 重合 → 2/25 = 0.08，低于阈值，
+#   真条款直接漏召回（连带 3 条补充路径的无关片段进了 top-3）。
+#   断言"The quick brown fox"越长越难命中同一个道理：分母是查询总长。
+#
+# 做法：长查询再按 12 字窗口滑一遍取最高分，等价于"查询里只要有一处
+# 说到了条款，就算命中"。窗口门槛单独设 0.15（而不是 0.12）：
+# 窗口变短后偶然重合天然变多，不另设门槛会放进"批量导入失败"这类噪音。
+_WIN_WINDOW = 12
+_WIN_QUERY_MIN = 16
+_WIN_MIN_SCORE = 0.15
+
+
+def _score_with_window(query: str, text: str, title: str = "") -> float:
+    """整句分 + 长句滑窗分取最大。短句不受影响（评测集分数不变）。"""
+    best = _keyword_score(query, text, title)
+    if len(query) <= _WIN_QUERY_MIN:
+        return best
+    step = 3
+    for i in range(0, len(query) - _WIN_WINDOW + 1, step):
+        sub = query[i : i + _WIN_WINDOW]
+        s = _keyword_score(sub, text, title)
+        if s > max(best, _WIN_MIN_SCORE):
+            best = s
+    return best
+
+
 class KeywordIndex:
     """零依赖检索：内存里存块，查询时算 bigram 重合度。"""
 
@@ -98,7 +127,7 @@ class KeywordIndex:
         scored: list[KbHit] = []
         for c in self.chunks:
             best = max(
-                _keyword_score(q, c["text"], c.get("source", "")) for q in queries
+                _score_with_window(q, c["text"], c.get("source", "")) for q in queries
             )
             if best > 0.12:
                 scored.append(

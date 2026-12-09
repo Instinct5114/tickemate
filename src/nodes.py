@@ -110,6 +110,40 @@ def _kb_fingerprint(state: dict) -> str:
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
 
 
+def _info_core(item: str) -> str:
+    """去掉括号里的解释性说明，只留主干的比较键。"""
+    return re.sub(r"[（(][^)）]*[)）]", "", item).strip()
+
+
+def _merge_required_info(missing: list[str], spec) -> list[str]:
+    """按专家岗位规范补齐"必问项"。
+
+    模型抽的 missing_info 回答的是"这句话缺什么"，专家规范定义的是
+    "这个岗位必须核验什么"，两者不是一回事。实测账号工单模型只问
+    "手机号 + 问题发生时间"，而账号规范要求做身份核验——不补就会出现
+    "没核验身份就直接处置账号"的合规漏洞。
+
+    两个约束：
+    1. 只在**已经进入追问流程**时补（missing 非空）。客户问"退款多久到账"
+       是纯咨询，不能因为退款单通常需要订单号就反过来追客户要单号；
+    2. 已问过的不再重复问（精确去重）。措辞不同但意思相同的（"手机号"
+       vs "注册手机号后四位"）是刻意保留的：一个是排查短信，一个是核验身份。
+    """
+    out = list(missing)
+    if not out:
+        return out
+    # 去重按"去掉括号注释后的主干"比：模型可能输出"注册手机号后四位"，
+    # 规范里写的是"注册手机号后四位（身份核验）"，按字面比会重复问一遍
+    # （实测 EVAL-024 就出现了两项同时列给客户）。
+    cores = {_info_core(x) for x in out}
+    for item in spec.required_info:
+        core = _info_core(item)
+        if core not in cores:
+            out.append(item)
+            cores.add(core)
+    return out
+
+
 def _cacheable(state: dict) -> bool:
     """是否允许读写缓存。
 
@@ -168,10 +202,11 @@ def classify_node(state: dict) -> dict:
                 category=result.category.value, confidence=result.confidence)
     spec = expert_for(result.category.value)
     trace_event(state.get("ticket_id", ""), "triage", expert=spec.key)
+    missing = _merge_required_info(result.missing_info, spec)
     return {
         "category": result.category.value,
         "confidence": result.confidence,
-        "missing_info": result.missing_info,
+        "missing_info": missing,
         "assigned_expert": spec.key,
         "expert_name": spec.name,
         "trace": state.get("trace", []) + [
@@ -232,10 +267,16 @@ def retrieve_node(state: dict) -> dict:
             seen.add(h.source)
 
     category = state.get("category", "")
+    spec = EXPERTS.get(state.get("assigned_expert", ""))
+    # 补充路径一直启用（试过"原话命中就关掉"，实测会掉进更深的坑）：
+    # "同城快递两天了还没到"原话只命中"时效承诺口径"，而"停滞超 48 小时"
+    # 要靠领域主题词才进得来——关掉补充后草稿引用了 48 小时规则却没有依据，
+    # 被审核判"编造"打回，最后转人工。宁可多给一条同领域参考，也不要让
+    # 模型拿岗位规范里的口径去补知识库的空。
+    # 窜味的风险由两处兜住：原话命中永远排在前面（分层拼装），
+    # 以及审核 Agent 会查"草稿里的每个数字是否有出处"。
     if category and category not in _NOISE_CATEGORIES:
         _collect_supplementary(search_kb(category))
-
-    spec = EXPERTS.get(state.get("assigned_expert", ""))
     if spec and spec.kb_topics:
         for topic in spec.kb_topics[:3]:      # 限 3 个主题，避免检索次数过多
             _collect_supplementary(search_kb(topic, top_k=2))
