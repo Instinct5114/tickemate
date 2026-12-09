@@ -148,17 +148,29 @@ DRAFT_PROMPT = ChatPromptTemplate.from_messages(
 
 SELFCHECK_SYSTEM = """你是质检员，判断一条回复草稿能不能直接发给客户。
 
-逐条检查，只要有任意一条不满足就判 fail：
+逐条检查，只要有任意一条不满足就判 pass=false：
 1. 是否回答了客户的核心诉求（不是答非所问）？
-2. 是否存在知识库之外的编造内容（尤其是时效、金额、赔付承诺）？
+2. 事实一致性（最重要）：草稿里出现的具体数字、时效、金额、赔付承诺，
+   是否都能在【知识库片段】或【工具查询结果】里找到依据？找不到就是编造。
+   例如知识库只说"1-3 个工作日"，草稿写"24 小时内必赔"就是编造。
 3. 是否给出了明确的下一步动作？
 4. 信息不足时，是否明确列出了需要客户补充的内容，而不是硬答？
+5. 是否出现了 Markdown 符号（**、#、- 列表）或 [来源：xxx] 标注？出现即不合格。
 
-输出 JSON：{"pass": true/false, "issues": ["问题1", "问题2"]}"""
+知识库片段为空或明显不相关时，草稿应当要求转人工/补充信息，而不能给出具体承诺。
+
+只输出 JSON：{{"passed": true/false, "issues": ["问题1", "问题2"]}}，不要解释文字。"""
 
 SELFCHECK_PROMPT = ChatPromptTemplate.from_messages(
     [
         ("system", SELFCHECK_SYSTEM),
-        ("human", "【客户描述】{content}\n【知识库片段】{kb_context}\n【回复草稿】{draft}"),
+        (
+            "human",
+            "【客户描述】{content}\n"
+            "【知识库片段】{kb_context}\n"
+            "【工具查询结果】{tool_results}\n"
+            "【回复草稿】{draft}\n\n"
+            "请质检并输出 JSON。",
+        ),
     ]
 )

@@ -20,11 +20,11 @@ from .db import query_customer, query_order, recent_feedback, save_ticket, ticke
 from .logging_conf import log, trace_event
 from .prompts import (
     DRAFT_PROMPT,
-    SELFCHECK_SYSTEM,
+    SELFCHECK_PROMPT,
     build_classify_messages,
 )
 from .rag import kb_context_for_prompt, search_kb
-from .schema import Category, ClassifyResult, Handoff, KbHit
+from .schema import Category, ClassifyResult, Handoff, KbHit, SelfCheckResult
 from .tools import ALL_TOOLS, escalate_to_human
 
 # ------------------------------------------------------------------ 离线兜底：规则分类
@@ -298,16 +298,11 @@ def _template_draft(state: dict, hits: list[KbHit]) -> str:
     return base
 
 
-def selfcheck_node(state: dict) -> dict:
-    """自检节点：决定这条草稿能不能直接发。
-
-    规则版质检够用且稳定；保留接口以便后续替换为 LLM-as-judge。
-    """
-    tid = state.get("ticket_id", "")
+def _rule_selfcheck(state: dict) -> tuple[bool, list[str]]:
+    """规则版质检：快、稳、零成本，作为 LLM 不可用时的兜底。"""
     draft = state.get("draft_reply", "")
     hits = state.get("kb_hits", [])
     issues: list[str] = []
-
     if not draft:
         issues.append("草稿为空")
     if not hits:
@@ -316,15 +311,59 @@ def selfcheck_node(state: dict) -> dict:
         issues.append("关键信息缺失")
     if state.get("confidence", 1.0) < settings.confidence_threshold:
         issues.append(f"分类置信度低于 {settings.confidence_threshold}")
-
     need_human = bool(issues) and (
         not hits or state.get("confidence", 1.0) < settings.confidence_threshold
     )
-    trace_event(tid, "selfcheck", issues=issues, need_human=need_human)
+    return need_human, issues
+
+
+def selfcheck_node(state: dict) -> dict:
+    """自检节点：决定这条草稿能不能直接发。
+
+    LLM-as-judge：把草稿 + 知识库片段 + 工具结果一起交给模型，判断
+    是否答非所问、是否编造了知识库里没有的数字/时效/承诺（事实一致性）。
+    这比规则版更能抓幻觉——规则只会数"命中几条"，看不出草稿内容对不对。
+    LLM 不可用时自动降级到规则版，链路不断。
+    """
+    tid = state.get("ticket_id", "")
+    draft = state.get("draft_reply", "")
+    hits = state.get("kb_hits", [])
+    need_human: bool
+    issues: list[str]
+    method = "rule"
+
+    if settings.use_llm and draft:
+        try:
+            llm = get_llm(temperature=0.0)
+            tool_ctx = "\n".join(
+                f"- {r['tool']} → {r['result']}" for r in state.get("tool_results", [])
+            ) or "（无工具调用）"
+            prompt = SELFCHECK_PROMPT.format(
+                content=state["raw_text"],
+                kb_context=kb_context_for_prompt([KbHit(**h) for h in hits]),
+                tool_results=tool_ctx,
+                draft=draft,
+            )
+            verdict: SelfCheckResult = llm.with_structured_output(
+                SelfCheckResult
+            ).invoke(prompt)
+            issues = verdict.issues
+            # LLM 质检 fail 即转人工；同时保留规则版的硬指标（置信度/无命中）
+            rule_need, rule_issues = _rule_selfcheck(state)
+            need_human = (not verdict.passed) or rule_need
+            issues = issues or rule_issues
+            method = "llm"
+        except Exception as e:  # noqa: BLE001
+            log("warning", "LLM 质检失败，降级规则质检", error=str(e))
+            need_human, issues = _rule_selfcheck(state)
+    else:
+        need_human, issues = _rule_selfcheck(state)
+
+    trace_event(tid, "selfcheck", method=method, issues=issues, need_human=need_human)
     return {
         "need_human": need_human,
         "trace": state.get("trace", []) + [
-            f"自检：{'转人工（' + '；'.join(issues) + '）' if need_human else '通过'}"],
+            f"自检[{method}]：{'转人工（' + '；'.join(issues) + '）' if need_human else '通过'}"],
     }
 
 

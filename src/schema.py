@@ -52,6 +52,16 @@ class ClassifyResult(BaseModel):
     reason: str = Field("", description="一句话说明为什么这么分")
 
 
+class SelfCheckResult(BaseModel):
+    """LLM 质检输出：草稿能否直接发。
+
+    字段名用 passed 而非 pass——后者是 Python 关键字，且与 LangChain
+    with_structured_output 的 pydantic schema 生成存在兼容问题。
+    """
+    passed: bool = Field(..., description="质检是否通过，true/false")
+    issues: list[str] = Field(default_factory=list, description="发现的问题列表")
+
+
 class KbHit(BaseModel):
     """一条知识库命中片段。"""
     text: str
