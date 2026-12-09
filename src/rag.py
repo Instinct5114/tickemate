@@ -338,11 +338,27 @@ class ChromaIndex:
 
 _kb: Optional[object] = None
 _active_backend: str = "unknown"
+_degraded_reason: str = ""
 
 
 def active_backend() -> str:
     """当前实际生效的检索后端。给 /health 用 —— 运维要能看见"真的在跑什么"。"""
     return _active_backend
+
+
+def target_backend() -> str:
+    """配置解析出来的**目标**后端（auto → hybrid/keyword），与实际生效的不是一回事。
+
+    两者分开报，是因为"配了 key 但 key 无效"这种情况必须能一眼看出来：
+    只报 backend=keyword，会被误读成"没配向量"；只报 target=hybrid，
+    又会让人以为向量真的在跑。
+    """
+    return _resolve_backend()
+
+
+def degradation_reason() -> str:
+    """向量检索降级到关键词的原因（空字符串表示没降级）。"""
+    return _degraded_reason
 
 
 def _resolve_backend() -> str:
@@ -369,7 +385,7 @@ def get_kb(rebuild: bool = False) -> object:
     - `qwen` / `minilm`：用户显式点名要这个后端，失败必须**抛出去**，
       否则评测和排障会被静默降级骗掉——前一版就吃过这个亏。
     """
-    global _kb, _active_backend
+    global _kb, _active_backend, _degraded_reason
     if _kb is not None and not rebuild:
         return _kb
 
@@ -383,6 +399,7 @@ def get_kb(rebuild: bool = False) -> object:
             info = vi.build(force=rebuild)
             _kb = vi if backend == "qwen" else HybridIndex(chunks, vi, KeywordIndex(chunks))
             _active_backend = backend
+            _degraded_reason = ""
             print(f"[rag] {backend} 检索，{len(chunks)} 个片段，"
                   f"{info.get('model', '-')} / {info.get('dim', '-')} 维"
                   f"{'（缓存命中）' if info.get('cached') else '（新建索引）'}")
@@ -390,6 +407,7 @@ def get_kb(rebuild: bool = False) -> object:
         except Exception as e:  # noqa: BLE001
             if strict:
                 raise
+            _degraded_reason = f"{type(e).__name__}: {e}"
             log("warning", "向量检索不可用，降级关键词检索",
                 error=f"{type(e).__name__}: {e}", backend=backend)
 

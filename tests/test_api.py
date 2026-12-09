@@ -13,6 +13,19 @@ def test_health():
     assert r.json()["tools"] >= 4
 
 
+def test_health_exposes_retrieval_diagnosis():
+    """检索降级必须能一眼诊断：配了 key 但 key 无效 ≠ 没配 key。
+
+    只报 backend 会让人误读：看到 keyword 以为是没配向量；
+    所以同时给 configured（写的值）/ target（解析目标）/ degraded_reason（为什么退）。
+    """
+    r = client.get("/health")
+    ret = r.json()["retrieval"]
+    for key in ("configured", "target", "backend", "degraded_reason", "key_configured"):
+        assert key in ret, f"/health 缺少 {key}，降级时无法定位原因"
+    assert ret["target"] in ("keyword", "hybrid", "qwen", "minilm")
+
+
 def test_process_endpoint():
     r = client.post("/tickets/process", json={
         "ticket_id": "T-801",

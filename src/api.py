@@ -97,12 +97,15 @@ def _retrieval_info() -> dict:
     实际可能因为没配 key 或 API 挂了退到 keyword。只看配置会误判，
     这个项目已经因为"文档说走向量、实际跑关键词"吃过一次亏。
     """
-    from .rag import active_backend
+    from .rag import active_backend, degradation_reason, target_backend
 
     has_key = bool(settings.embedding_api_key)
     return {
         "configured": settings.embedding_backend,
+        "target": target_backend(),         # 配置解析出来的目标后端
         "backend": active_backend(),        # unknown = 本进程还没检索过
+        # 配了 key 却仍是 keyword，看这里就知道是 key 无效还是模型不可用
+        "degraded_reason": degradation_reason(),
         "model": settings.embedding_model if has_key else "",
         "dim": settings.embedding_dim if has_key else 0,
         "key_configured": has_key,
