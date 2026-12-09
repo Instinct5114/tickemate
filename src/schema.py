@@ -114,3 +114,5 @@ class HealthOut(BaseModel):
                                       description="进程内降级/异常计数，用于可观测性")
     auth_enabled: bool = False
     rate_limit_enabled: bool = False
+    cache: dict = Field(default_factory=dict,
+                        description="结果缓存统计：size/hits/misses/hit_rate")

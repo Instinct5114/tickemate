@@ -29,6 +29,7 @@ from langgraph.graph import END, START, StateGraph
 from .config import settings
 from .experts import EXPERTS, build_specialist
 from .logging_conf import log
+from .metrics import inc as metric_inc
 from .nodes import (
     clarify_node,
     classify_node,
@@ -246,6 +247,11 @@ def run_ticket(
 
     # 客户画像随单返回：客服坐席需要看到"这是谁"才能定处理策略，
     # 与订单信息同属坐席侧边栏的上下文，不属于 Agent 决策链路。
+    metric_inc("tickemate_tickets_total", {
+        "expert": result.get("assigned_expert", "unknown"),
+        "need_human": str(bool(result.get("need_human"))).lower(),
+    })
+
     customer_info = None
     if customer_id:
         from .db import query_customer

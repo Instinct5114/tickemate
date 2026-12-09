@@ -15,10 +15,12 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
+from .cache import DRAFT_CACHE
 from .config import get_llm, settings
 from .db import query_customer, query_order, recent_feedback, save_ticket, ticket_stats
 from .experts import EXPERTS, expert_for
 from .logging_conf import log, trace_event
+from .metrics import inc as metric_inc
 from .prompts import (
     DRAFT_PROMPT,
     SELFCHECK_PROMPT,
@@ -82,6 +84,41 @@ def _extract_json(text: str) -> dict:
         return {}
 
 
+
+# ------------------------------------------------------------------ 缓存判定
+
+def _kb_fingerprint(state: dict) -> str:
+    """知识库/工具结果的版本指纹，编进缓存 key。
+
+    知识库改了、订单状态变了，指纹就不同 → 旧缓存自动失配。
+    没有这一步，缓存会把过期政策继续发给客户。
+    """
+    hits = state.get("kb_hits", [])
+    raw = "|".join(f"{h.get('source')}:{h.get('score')}" for h in hits)
+    if not raw:
+        return "nokb"
+    import hashlib
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
+
+
+def _cacheable(state: dict) -> bool:
+    """是否允许读写缓存。
+
+    两个硬条件，缺一不可：
+    1. **无订单、无工具结果** —— 带上下文的一律不缓存：客户上午问"到哪了"
+       和下午问"到哪了"，订单状态可能已经变了，缓存会答错；
+    2. **不是审核打回的重写** —— 打回的目的就是重写，读缓存等于原地打转，
+       永远改不出合格稿（这是缓存最容易埋的坑）。
+    """
+    if not settings.cache_enabled:
+        return False
+    if state.get("review_round", 0) > 0:
+        return False
+    if state.get("order_info") or state.get("tool_results"):
+        return False
+    return bool(state.get("category"))
+
+
 # ------------------------------------------------------------------ 节点
 
 def classify_node(state: dict) -> dict:
@@ -110,6 +147,7 @@ def classify_node(state: dict) -> dict:
                 content, oid, cid, few_shot, order_info=o_info, customer_info=c_info,
                 history_summary=state.get("history_summary", ""),
             )
+            metric_inc("tickemate_llm_calls_total", {"stage": "classify"})
             result = llm.with_structured_output(ClassifyResult).invoke(msgs)
         except Exception as e:  # noqa: BLE001
             log("warning", "分类 LLM 调用失败，降级规则分类", error=str(e))
@@ -276,8 +314,25 @@ def draft_node(state: dict) -> dict:
     persona = spec.persona if spec else "你是电商客服一线，按知识库口径作答，不编造。"
 
     if settings.use_llm:
+        # 先查缓存：纯政策咨询（无订单、无工具结果）重复率极高，
+        # 命中就直接返回，省一次 LLM 调用。打回重写时 _cacheable 为假，不读缓存。
+        fp = _kb_fingerprint(state)
+        if _cacheable(state):
+            cached = DRAFT_CACHE.get(category, state["raw_text"], fp)
+            if cached:
+                metric_inc("tickemate_cache_events_total", {"result": "hit"})
+                trace_event(tid, "draft_cache_hit", category=category)
+                who = spec.name if spec else "坐席"
+                return {"draft_reply": cached,
+                        "trace": state.get("trace", []) + [
+                            f"{who}草稿：命中缓存（省一次模型调用，{len(cached)} 字）"]}
+            metric_inc("tickemate_cache_events_total", {"result": "miss"})
+        else:
+            metric_inc("tickemate_cache_events_total", {"result": "skip"})
+
         try:
             llm = get_llm(temperature=0.3)
+            metric_inc("tickemate_llm_calls_total", {"stage": "draft"})
             # 把 act 节点自主调用的工具返回拼进草稿上下文。
             # 这是"Agent 而不是脚本"的关键一环：模型看到自己查到的数据，
             # 才能真正用它们作答（如查到客户是 VIP 就体现优先处理）。
@@ -306,6 +361,8 @@ def draft_node(state: dict) -> dict:
                 review_issues="\n".join(f"- {i}" for i in issues) or "无（首版草稿）",
             )
             draft = llm.invoke(prompt).content.strip()
+            if _cacheable(state):
+                DRAFT_CACHE.put(category, state["raw_text"], fp, draft)
         except Exception as e:  # noqa: BLE001
             log("warning", "草稿生成失败，降级模板", error=str(e))
             draft = _template_draft(state, hits)
@@ -420,6 +477,8 @@ def selfcheck_node(state: dict) -> dict:
         "issues": list(issues),
         "method": method,
     })
+    metric_inc("tickemate_review_verdict_total",
+               {"passed": str(not need_human).lower(), "method": method})
     trace_event(tid, "review", round=round_no, method=method,
                 issues=issues, need_human=need_human)
     verdict_txt = "通过" if not need_human else ("打回（" + "；".join(issues) + "）")

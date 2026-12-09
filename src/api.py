@@ -12,15 +12,17 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from typing import Optional
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 
+from .cache import DRAFT_CACHE
 from .config import settings
 from .db import (feedback_stats, init_db, mark_adopted, save_feedback,
                  ticket_stats)
 from .graph import run_ticket
 from .logging_conf import fallback_counts, read_trace, setup_logging
+from .metrics import inc as metric_inc, render as render_metrics
 from .rag import get_kb
 from .schema import HealthOut, TicketIn, TicketOut
 from .security import guard
@@ -56,6 +58,28 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def _count_requests(request: Request, call_next):
+    """统计请求量。path 用**路由模板**而不是真实 URL：
+
+    /trace/T-123、/trace/T-456 必须归并成 /trace/{ticket_id}，
+    否则每个工单号都成一个独立标签，时序库几天就被打爆
+    （这是 Prometheus 标签基数最经典的坑）。
+    """
+    response = await call_next(request)
+    route = request.scope.get("route")
+    path = getattr(route, "path", None) or "__unmatched__"
+    metric_inc("tickemate_http_requests_total",
+               {"path": path, "status": response.status_code})
+    return response
+
+
+@app.get("/metrics", response_class=PlainTextResponse)
+def prometheus_metrics() -> str:
+    """Prometheus 抓取端点（零依赖手写 exposition 格式，见 src/metrics.py）。"""
+    return render_metrics()
+
+
 @app.get("/", response_class=HTMLResponse)
 def demo_home():
     """单端口演示首页：打开根路径即可交互体验整条 Agent 链路。
@@ -75,6 +99,7 @@ def health() -> HealthOut:
         fallbacks=dict(fallback_counts()),
         auth_enabled=settings.auth_enabled,
         rate_limit_enabled=settings.rate_limit_enabled,
+        cache=DRAFT_CACHE.stats(),
     )
 
 

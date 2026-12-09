@@ -67,6 +67,12 @@ class Settings:
     llm_timeout: float = float(os.getenv("LLM_TIMEOUT", "30"))
     llm_max_retries: int = int(os.getenv("LLM_MAX_RETRIES", "2"))
 
+    # ---- 结果缓存：相同/近似政策咨询不重复调 LLM
+    # 只缓存"无订单、无工具结果"的纯政策问答；带上下文的一律不缓存（会答错）。
+    cache_enabled: bool = _b("CACHE_ENABLED", True)
+    cache_ttl: int = int(os.getenv("CACHE_TTL", "600"))       # 秒
+    cache_size: int = int(os.getenv("CACHE_SIZE", "256"))     # 条
+
     extra: dict = field(default_factory=dict)
 
 
