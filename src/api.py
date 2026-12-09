@@ -14,7 +14,7 @@ from typing import Optional
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 
 from .config import settings
 from .db import (feedback_stats, init_db, mark_adopted, save_feedback,
@@ -57,10 +57,13 @@ app.add_middleware(
 
 
 @app.get("/", response_class=HTMLResponse)
-def demo_home() -> HTMLResponse:
-    """单端口演示首页：打开根路径即可交互体验整条 Agent 链路。"""
-    from .demo_page import DEMO_HTML
-    return HTMLResponse(DEMO_HTML)
+def demo_home():
+    """单端口演示首页：打开根路径即可交互体验整条 Agent 链路。
+
+    用 FileResponse 从磁盘实时读 web/demo.html：改样式不必重编 Python/重启容器。
+    """
+    from .demo_page import demo_html_path
+    return FileResponse(demo_html_path(), media_type="text/html")
 
 
 @app.get("/health", response_model=HealthOut)

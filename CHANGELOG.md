@@ -107,3 +107,43 @@ act_node 把模型自主调用的工具结果只写进 messages，而 draft_node
 
 - /health 新增 use_llm 与 fallbacks 字段，暴露进程内降级/异常计数
 - 清理全部过时的 "DayN 会被取代" 注释
+
+---
+
+## v0.7 · 工程师视角锐评后的企业级加固
+
+针对锐评列出的致命伤 / 明显短板 / 工程瑕疵，逐项补齐，全程离线模式验证、每步 git 提交。
+
+**致命伤**
+
+1. 真多轮记忆：此前 ticket_id 每次新建、init_state 重置 raw_text，checkpointer 存了却不消费。
+   现新增 conversation 字段，显式对话历史贯穿 State/API/前端：run_ticket 优先用客户端传入的
+   history、否则从 checkpointer 恢复，压成摘要注入分类/草稿 prompt；前端按登录用户固定 thread_id
+   并维护 convHistory，切换客户时重置。回归测试覆盖"显式传入"与"checkpointer 恢复"两条路径。
+
+**明显短板**
+
+2. 鉴权与限流：新增 security.py，API Key 白名单（AUTH_ENABLED 可开关，默认关以保公网演示）+
+   滑动窗口限流（QPM/日额度，默认开防刷 DeepSeek 额度）。挂到 /tickets/process 与 /feedback。
+3. LLM-as-judge 自检：selfcheck_node 把草稿+知识库+工具结果交给模型做事实一致性校验
+   （抓"编造 24 小时到账"这类幻觉），异常/离线自动降级规则版。修正了 prompt 内 JSON 花括号
+   未转义导致 .format() 报错的坑。
+4. 检索质量可量化：新增 eval/retrieval_eval.py（独立标注 20 条，recall@3/MRR/precision@3）。
+   首测口语召回仅 45%，实锤"字符重合不是语义检索"；随即新增领域同义词扩展层 src/synonyms.py，
+   零依赖地把口语映射到知识库术语，召回 45%→100%、MRR 0.45→0.9。
+5. 评测集独立化：cases.json 扩至 26 条，新增对抗/边界用例（无意义串、情绪宣泄、复合账号诉求、
+   多意图混合、极短口语）。
+6. 反馈闭环：feedback 表加 adopted 质量闸门；草稿节点消费采纳的人工修正作 few-shot
+   （只学语气不学事实）；新增采纳/丢弃接口、/feedback/stats 看板、eval/feedback_eval.py A/B 脚本。
+
+**工程瑕疵**
+
+7. 异常治理：checkpointer 降级、多轮读写、检索降级全部改走结构化日志 + fallback 计数；
+   logging_conf 的静默 catch 补充说明（写日志失败不能递归调 log）。
+8. 数据层：SQLite 开 WAL + busy_timeout；get_ticket_stats(days) 按 created_at 真过滤
+   （种子工单确定性分布到 45 天），去除"days 仅作语义占位"注释。
+9. 前后端分离：397 行 HTML 从 Python 拆到 web/demo.html，API 用 FileResponse 实时读盘，
+   改样式无需重编容器。
+
+**验证**：37 项 pytest 全绿；主评测 26/26、检索评测 20/20（recall@3=100%，MRR=0.9）、
+反馈闭环机制自检通过；首页与多轮接口冒烟通过。
