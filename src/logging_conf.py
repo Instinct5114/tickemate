@@ -69,6 +69,8 @@ def write_jsonl(filename: str, record: dict) -> None:
             with open(path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(record, ensure_ascii=False) + "\n")
     except Exception:  # noqa: BLE001
+        # 写日志本身失败不能递归调用 log()（会无限递归），静默是唯一安全选择；
+        # 磁盘故障应由 infra 监控捕获，不属于应用层可处理范围。
         pass
 
 

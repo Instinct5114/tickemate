@@ -16,6 +16,7 @@ import re
 from typing import Optional
 
 from .config import settings
+from .logging_conf import log
 from .schema import KbHit
 from .synonyms import expand_query
 
@@ -177,7 +178,7 @@ def get_kb(rebuild: bool = False) -> object:
             _kb = idx
             return _kb
         except Exception as e:  # noqa: BLE001
-            print(f"[rag] 向量检索不可用（{type(e).__name__}: {e}），降级为关键词检索")
+            log("warning", "向量检索不可用，降级关键词检索", error=f"{type(e).__name__}: {e}")
             if backend == "minilm":
                 raise
 
@@ -203,7 +204,7 @@ def build_index() -> dict:
         except Exception as e:  # noqa: BLE001
             if backend == "minilm":
                 raise
-            print(f"[rag] 降级：{e}")
+            log("warning", "重建向量索引失败，降级关键词", error=str(e))
     return {"backend": "keyword", "chunks": len(chunks)}
 
 

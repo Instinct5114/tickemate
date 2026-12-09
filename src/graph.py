@@ -21,6 +21,7 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
 from .config import settings
+from .logging_conf import log
 from .nodes import (
     act_node,
     classify_node,
@@ -93,7 +94,8 @@ def _checkpointer():
         os.makedirs(os.path.dirname(os.path.abspath(settings.sqlite_path)), exist_ok=True)
         # from_conn_string() 在新版返回上下文管理器而非实例，直接传 conn 才兼容
         return SqliteSaver(sqlite3.connect(settings.sqlite_path, check_same_thread=False))
-    except Exception:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001
+        log("warning", "SQLite checkpointer 不可用，降级内存（多轮不再跨进程）", error=str(e))
         return MemorySaver()
 
 
@@ -154,7 +156,8 @@ def run_ticket(
         try:
             snap = graph.get_state(config)
             prior = (snap.values or {}).get("conversation", []) if snap else []
-        except Exception:  # noqa: BLE001 - 取不到历史不该让本轮失败
+        except Exception as e:  # noqa: BLE001 - 取不到历史不该让本轮失败
+            log("warning", "读取多轮历史失败，按单轮处理", error=str(e))
             prior = []
     prior = [h for h in (prior or []) if isinstance(h, dict) and h.get("content")][-_MAX_HISTORY:]
     summary = _history_to_summary(prior)
@@ -184,8 +187,8 @@ def run_ticket(
     full_convo = full_convo[-_MAX_HISTORY:]
     try:
         graph.update_state(config, {"conversation": full_convo})
-    except Exception:  # noqa: BLE001 - 多轮持久化失败不影响本轮返回
-        pass
+    except Exception as e:  # noqa: BLE001 - 多轮持久化失败不影响本轮返回
+        log("warning", "多轮对话写回失败，本轮结果仍返回", error=str(e))
 
     # 客户画像随单返回：客服坐席需要看到"这是谁"才能定处理策略，
     # 与订单信息同属坐席侧边栏的上下文，不属于 Agent 决策链路。
