@@ -148,10 +148,12 @@ tickemate/
 │   └── logging_conf.py  结构化日志与 trace
 ├── web/demo.html        双视角演示页（前后端分离，改样式不用重编）
 ├── ui/app.py            Streamlit 控制台
-├── tests/               98 项测试（离线可跑，不花钱）
+├── tests/               101 项测试（离线可跑，不花钱）
 ├── eval/cases.json      主评测集（26 条，含对抗/边界）
 ├── eval/retrieval_cases.json  独立标注的检索评测集（20 条）
-├── scripts/             建库 / 建索引
+├── scripts/             建库 / 建索引 / embedding 自检
+├── docker/entrypoint.sh 容器启动前准备（补知识库、缺索引就建）
+├── .github/workflows/   ci.yml（测试）+ docker.yml（构建发布到 GHCR 并冒烟）
 └── data/kb/             知识库（markdown，改完记得重建索引）
 ```
 
@@ -209,7 +211,7 @@ tickemate/
 
 ## 开发进度
 
-> 全部 10 天计划已完成，并完成两轮企业级加固（v0.7 / v0.8 / v0.9）：**98 项测试全绿**、26 条主评测 + 20 条独立检索评测通过。
+> 全部 10 天计划已完成，并完成两轮企业级加固（v0.7 / v0.8 / v0.9）：**101 项测试全绿**、26 条主评测 + 20 条独立检索评测通过。
 
 | 天 | 任务 | 状态 |
 |---|---|---|
