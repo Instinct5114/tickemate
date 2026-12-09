@@ -42,6 +42,10 @@ from .state import TicketState
 
 _MAX_HISTORY = 12  # 只带最近 12 轮，避免 prompt 越滚越长
 
+# 检索用的历史查询词上限。逐条查，不拼接：拼接会稀释 bigram 重合度，
+# 把本来能命中的条款稀释到阈值以下。取最近 3 条客户发言够覆盖当前话题。
+_MAX_HISTORY_TURNS = 3
+
 
 # ------------------------------------------------------------------ 路由
 
@@ -215,6 +219,17 @@ def run_ticket(
     prior = [{"role": h.get("role", "user"), "content": mask_pii(h["content"])} for h in prior]
     summary = _history_to_summary(prior)
 
+    # 检索专用的历史查询词：只取**客户说过的每一句话，逐条保留**。
+    # 多轮里本轮 utterance 常常只是"单号是 A1002"这种碎片，拿它单独去检索
+    # 什么也召不回。但**也不能拼成一条**：关键词打分是"重合 bigram / query 总 bigram"，
+    # 拼长会把分母拉大，把真命中的分数稀释到阈值以下
+    # （实测"我的快递卡住了"得 0.5，拼上"单号是A1002，你直接帮我查"后变成 0 命中）。
+    # 所以保留成列表，检索时各查一路再取最高分。
+    # 不取客服回复：客服话术里全是"我们已收到并开始核实"，只会引入噪声。
+    history_query = [
+        h["content"][:120] for h in prior if h.get("role", "user") == "user"
+    ][-_MAX_HISTORY_TURNS:]
+
     # 2) 本轮历史文化：历史 + 当前客户消息（尚未有回复）
     convo = [{"role": h.get("role", "user"), "content": h["content"]} for h in prior]
     convo.append({"role": "user", "content": content})
@@ -230,6 +245,7 @@ def run_ticket(
         "trace": [],
         "conversation": convo,
         "history_summary": summary,
+        "history_query": history_query,
     }
     result = graph.invoke(init_state, config=config)
 

@@ -116,3 +116,6 @@ class HealthOut(BaseModel):
     rate_limit_enabled: bool = False
     cache: dict = Field(default_factory=dict,
                         description="结果缓存统计：size/hits/misses/hit_rate")
+    retrieval: dict = Field(default_factory=dict,
+                            description="检索后端实况：backend/model/dim/key"
+                            "（运维要能一眼看出向量检索是否真的在工作）")

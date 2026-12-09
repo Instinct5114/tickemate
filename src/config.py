@@ -41,11 +41,26 @@ class Settings:
     chroma_dir: str = os.getenv("CHROMA_DIR", "./data/chroma")
     log_dir: str = os.getenv("LOG_DIR", "./logs")
 
-    # ---- 检索后端：auto | minilm | keyword
-    # auto = 优先向量检索，装不上 embedding 模型时自动退化为关键词检索。
-    # 降级设计：向量模型不可用时自动退回关键词检索，链路不中断。
+    # ---- 检索后端：auto | hybrid | qwen | keyword | minilm
+    # auto    = 配了 EMBEDDING_API_KEY 就走 hybrid，没配就 keyword（不猜、不硬失败）
+    # hybrid  = 向量检索 + 关键词检索，RRF 融合（推荐）
+    # qwen    = 纯向量检索（千问 text-embedding-v4，OpenAI 兼容协议）
+    # keyword = 零依赖字符重合，永远可用的兜底
+    # minilm  = Chroma 默认本地 ONNX 模型（英文模型，需先装 chromadb，中文效果弱）
     embedding_backend: str = os.getenv("EMBEDDING_BACKEND", "auto")
     top_k: int = int(os.getenv("TOP_K", "3"))
+
+    # ---- 远程 embedding（通义千问 / 任意 OpenAI 兼容厂商）
+    # 换厂商只改下面三个环境变量，代码不动。
+    embedding_api_key: str = os.getenv("EMBEDDING_API_KEY", "")
+    embedding_base_url: str = os.getenv(
+        "EMBEDDING_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    )
+    embedding_model: str = os.getenv("EMBEDDING_MODEL", "text-embedding-v4")
+    embedding_dim: int = int(os.getenv("EMBEDDING_DIM", "1024"))
+    # 混合检索里向量的权重（0~1）。0.6 意味着语义为主、精确词为辅：
+    # 中文口语的语义匹配比字面重合可靠，但订单号这类精确 token 仍要靠关键词。
+    hybrid_vector_weight: float = float(os.getenv("HYBRID_VECTOR_WEIGHT", "0.6"))
 
     # ---- 服务
     host: str = os.getenv("HOST", "127.0.0.1")

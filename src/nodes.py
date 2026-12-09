@@ -30,6 +30,15 @@ from .rag import kb_context_for_prompt, search_kb
 from .schema import Category, ClassifyResult, Handoff, KbHit, SelfCheckResult
 from .tools import ALL_TOOLS, escalate_to_human
 
+# 没有检索价值的泛类目：拿它们去查知识库只会匹配到"其他商品"这类
+# 偶然字面重合，把真正相关的条款挤出 top_k。
+_NOISE_CATEGORIES = {"", "其他", "未知", "其它"}
+
+# 补充检索路径（类别名 / 专家主题词）的最低分。
+# 高于主检索的 0.12：补充路径是"锦上添花"，宁可少收，不能引入噪声。
+_SECONDARY_MIN_SCORE = 0.25
+
+
 # ------------------------------------------------------------------ 离线兜底：规则分类
 
 RULES: list[tuple[str, list[str]]] = [
@@ -179,29 +188,61 @@ def retrieve_node(state: dict) -> dict:
     3. **专家领域主题词**——每个专家带自己的 kb_topics（如物流专家的
        "赔付口径/超时未更新"），把该领域条款顶上来，减少跨领域串味。
     这三路是"专家"和"通用 Agent"在检索层就拉开差距的地方。
+
+    但 2、3 两路必须设**更高的分数门槛**，原因是实测出来的坑：
+    拿类别名"其他"去检索会命中"换货流程与运费"并拿到 0.7 分，而真正
+    相关的"物流异常"检索首条只有 0.533 —— 泛词的 bigram 在文档里
+    往往完整出现（"其他商品"），重合度天然偏高，靠它做补充会把真结果挤掉。
+    所以补充路径一律 0.25 起才收，且没有语义信息的泛类目直接不参与。
     """
     tid = state.get("ticket_id", "")
     content = state["raw_text"]
 
-    hits = search_kb(content)
-    seen = {h.source for h in hits}
+    # 多轮检索（分路，不拼接）：
+    # 本轮 + 历史里客户说过的每句话各查一路，同一条款取最高分。
+    # 拼接是错的 —— 打分公式是"重合 bigram / query 总 bigram"，拼长会稀释分母：
+    # 实测"我的快递卡住了"给"快递停滞超过48小时"打 0.5 分，
+    # 拼上"单号是A1002，你直接帮我查"后同一段直接掉出阈值变成 0 命中。
+    # 注意订单号提取仍只看本轮原文，历史里的旧订单号不该覆盖本轮输入。
+    queries = [content] + [q for q in (state.get("history_query") or []) if q]
+    primary: dict[str, KbHit] = {}
+    for q in queries:
+        for h in search_kb(q):
+            cur = primary.get(h.source)
+            if cur is None or h.score > cur.score:
+                primary[h.source] = h
+    primary_ranked = sorted(primary.values(), key=lambda h: h.score, reverse=True)
+    seen = set(primary)
+
+    secondary: list[KbHit] = []
+
+    def _collect_supplementary(extra, min_score: float = _SECONDARY_MIN_SCORE) -> None:
+        """收补充路径（类别名 / 专家主题词）的结果。
+
+        这些结果只证明"这条属于该领域"，不证明"它回答了客户这句话"。
+        客户说"快递卡住了"，专家主题词"包裹破损赔付"照样能把破损条款
+        顶上来，而且分数可能比原话命中还高（实测 0.6 vs 0.5）——
+        于是草稿张口就讲破损，答非所问。
+        所以补充结果**单独排队**：原话命中有位置就先不动，它们只补空位。
+        """
+        for h in extra:
+            if h.source in seen or h.score < min_score:
+                continue
+            secondary.append(h)
+            seen.add(h.source)
 
     category = state.get("category", "")
-    if category:
-        for h in search_kb(category):
-            if h.source not in seen:
-                hits.append(h)
-                seen.add(h.source)
+    if category and category not in _NOISE_CATEGORIES:
+        _collect_supplementary(search_kb(category))
 
     spec = EXPERTS.get(state.get("assigned_expert", ""))
     if spec and spec.kb_topics:
         for topic in spec.kb_topics[:3]:      # 限 3 个主题，避免检索次数过多
-            for h in search_kb(topic, top_k=2):
-                if h.source not in seen:
-                    hits.append(h)
-                    seen.add(h.source)
-    hits.sort(key=lambda h: h.score, reverse=True)
-    hits = hits[: settings.top_k]
+            _collect_supplementary(search_kb(topic, top_k=2))
+    secondary.sort(key=lambda h: h.score, reverse=True)
+    # 分层拼装：原话命中的排完，补充路径才补空位。
+    # 不做全局按分排序 —— 理由见 _collect_supplementary 的注释。
+    hits = (primary_ranked + secondary)[: settings.top_k]
     order_info = None
     oid = state.get("order_id") or (re.search(r"[Aa]\d{4}", content).group(0)
                                     if _has_order_id(content) else None)
@@ -392,18 +433,26 @@ def _template_draft(state: dict, hits: list[KbHit]) -> str:
     来源写入 trace 供内部追溯（kb_hits 与 /trace 接口均可查）。
     """
     category = state.get("category", "该问题")
-    first = hits[0].text.split("\n")[-1][:80] if hits else ""
+    # 泛类目 + 弱命中时不要硬套条款。否则会产出
+    # "关于您反馈的其他问题……根据换货规范：首次换货免运费" 这种答非所问的稿子 ——
+    # 这比空着更糟，客户会认为客服没看懂就复制粘贴。
+    unclassifiable = category in _NOISE_CATEGORIES and (
+        not hits or hits[0].score < 0.4
+    )
+    first = "" if unclassifiable else (hits[0].text.split("\n")[-1][:80] if hits else "")
     base = f"您好，关于您反馈的{category}问题，我们已收到并开始核实。"
     if first:
         base += f"根据现行处理规范：{first}。"
+    elif unclassifiable:
+        base += "这类情况需要人工介入核实，我们已为您转接人工客服，稍后会有专人联系您。"
     if state.get("order_info"):
         base += f"您的订单当前状态为「{state['order_info'].get('status')}」。"
     missing = state.get("missing_info", [])
     if missing:
         base += "为了尽快处理，麻烦您补充：" + "、".join(missing) + "。"
-    else:
+    elif first:
         base += "我们会在 2 小时内给您明确答复。"
-    if hits:
+    if hits and not unclassifiable:
         trace_event(state.get("ticket_id", ""), "kb_source",
                     source=hits[0].source)
     return base

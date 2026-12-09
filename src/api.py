@@ -90,6 +90,25 @@ def demo_home():
     return FileResponse(demo_html_path(), media_type="text/html")
 
 
+def _retrieval_info() -> dict:
+    """检索后端实况。
+
+    刻意同时给 configured 与 backend 两个字段：配置写的是 auto/hybrid，
+    实际可能因为没配 key 或 API 挂了退到 keyword。只看配置会误判，
+    这个项目已经因为"文档说走向量、实际跑关键词"吃过一次亏。
+    """
+    from .rag import active_backend
+
+    has_key = bool(settings.embedding_api_key)
+    return {
+        "configured": settings.embedding_backend,
+        "backend": active_backend(),        # unknown = 本进程还没检索过
+        "model": settings.embedding_model if has_key else "",
+        "dim": settings.embedding_dim if has_key else 0,
+        "key_configured": has_key,
+    }
+
+
 @app.get("/health", response_model=HealthOut)
 def health() -> HealthOut:
     return HealthOut(
@@ -100,6 +119,7 @@ def health() -> HealthOut:
         auth_enabled=settings.auth_enabled,
         rate_limit_enabled=settings.rate_limit_enabled,
         cache=DRAFT_CACHE.stats(),
+        retrieval=_retrieval_info(),
     )
 
 
