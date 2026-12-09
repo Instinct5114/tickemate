@@ -86,3 +86,24 @@
   并在对话中回显"已识别：金牌会员 · 订单 A1002（运输中）"
 - 客服工作台结果区新增"本次带入 Agent 的上下文"一行，订单/客户数据传递可见
 - 订单卡片补发货时间字段
+
+## v0.6 · Function Calling 从"表演"变为真正影响输出
+
+**修复的核心架构缺陷**
+
+act_node 把模型自主调用的工具结果只写进 messages，而 draft_node 从不读 messages，
+只用 kb_hits/order_info——导致"自主调工具"仅在轨迹里打印一行，对回复零影响。
+本次打通数据通路：
+
+1. TicketState 新增 tool_results 字段；act_node 把「工具名 + 实际参数 + 返回」结构化写入
+2. draft_node 把 tool_results 拼进 DRAFT_PROMPT【工具查询结果】段，模型据此作答
+3. prompt 明确要求"工具查到的数据要用进回复"
+4. 参数纠偏：模型传错/编造客户号订单号时，以会话 ID 为准（实测曾把 C002 查成 C001）
+5. 回归测试 tests/test_tool_result_flow.py：锁死这条通路，防止再次断裂
+
+实测：VIP 客户投诉场景，草稿主动引用工具查到的"金牌会员、27 次历史工单"并给出优先处理。
+
+**可观测性**
+
+- /health 新增 use_llm 与 fallbacks 字段，暴露进程内降级/异常计数
+- 清理全部过时的 "DayN 会被取代" 注释

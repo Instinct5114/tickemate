@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import threading
+from collections import Counter
 from datetime import datetime, timezone
 from typing import Any
 
@@ -39,6 +40,24 @@ def log(level: str, message: str, **fields: Any) -> None:
         "%s %s", message, json.dumps(fields, ensure_ascii=False) if fields else ""
     )
     write_jsonl("app.jsonl", {"ts": _now(), "level": level, "msg": message, **fields})
+    if level.lower() in ("warning", "error"):
+        with _lock:
+            fallback_counts()[f"{level.lower()}:{message}"] += 1
+
+
+_FALLBACK_COUNTS: Counter | None = None
+
+
+def fallback_counts() -> Counter:
+    """进程内降级/异常计数，供 /health 暴露。
+
+    异常降级虽然写了日志，但没人会盯着 jsonl 看；计数让"LLM 挂了几次、
+    检索降级几次"变成可观测指标。
+    """
+    global _FALLBACK_COUNTS
+    if _FALLBACK_COUNTS is None:
+        _FALLBACK_COUNTS = Counter()
+    return _FALLBACK_COUNTS
 
 
 def write_jsonl(filename: str, record: dict) -> None:

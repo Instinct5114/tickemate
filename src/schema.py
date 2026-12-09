@@ -79,3 +79,6 @@ class HealthOut(BaseModel):
     status: str = "ok"
     model: str = ""
     tools: int = 0
+    use_llm: bool = False
+    fallbacks: dict[str, int] = Field(default_factory=dict,
+                                      description="进程内降级/异常计数，用于可观测性")

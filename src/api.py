@@ -19,7 +19,7 @@ from fastapi.responses import HTMLResponse
 from .config import settings
 from .db import init_db, save_feedback, ticket_stats
 from .graph import run_ticket
-from .logging_conf import read_trace, setup_logging
+from .logging_conf import fallback_counts, read_trace, setup_logging
 from .rag import get_kb
 from .schema import HealthOut, TicketIn, TicketOut
 from .tools import ALL_TOOLS
@@ -63,7 +63,12 @@ def demo_home() -> HTMLResponse:
 
 @app.get("/health", response_model=HealthOut)
 def health() -> HealthOut:
-    return HealthOut(model=settings.model, tools=len(ALL_TOOLS))
+    return HealthOut(
+        model=settings.model,
+        tools=len(ALL_TOOLS),
+        use_llm=settings.use_llm,
+        fallbacks=dict(fallback_counts()),
+    )
 
 
 @app.post("/tickets/process", response_model=TicketOut)

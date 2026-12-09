@@ -20,6 +20,7 @@ class TicketState(TypedDict, total=False):
     missing_info: list[str]          # 缺失的必要信息
     kb_hits: list[dict]              # 检索片段
     order_info: Optional[dict]       # 订单查询结果
+    tool_results: list[dict]         # act 节点自主调用的工具返回（供草稿消费）
     draft_reply: str                 # 回复草稿
     need_human: bool                 # 是否转人工
     handoff: dict                    # 转人工交接单

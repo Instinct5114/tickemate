@@ -55,7 +55,7 @@ def build_classify_messages(content: str, order_id: str = "", customer_id: str =
                             few_shot: list[tuple[str, str]] | None = None,
                             order_info: dict | None = None,
                             customer_info: dict | None = None):
-    """组装分类消息。few_shot 来自人工反馈回流（Day7 启用）。
+    """组装分类消息。few_shot 来自人工反馈回流。
 
     订单/客户上下文必须带"内容"而不只是编号：只说"订单号 A1002"，
     模型无从判断这单到底怎么了，只能反问客户要单号——这正是真实
@@ -100,8 +100,9 @@ def build_classify_messages(content: str, order_id: str = "", customer_id: str =
 DRAFT_SYSTEM = """你是电商客服的资深一线，负责起草给客户的回复。
 
 硬性要求：
-1. 只依据【知识库片段】和【订单信息】作答，不许编造政策、时效、金额。
+1. 只依据【知识库片段】【订单信息】【工具查询结果】作答，不许编造政策、时效、金额。
    片段里没有的内容，就写"这块我帮您转二线确认"，不要硬编。
+   工具查到的数据（如客户等级、订单状态）要用进回复，不要把查到的信息当没看见。
 2. 语气：先共情一句，再给结论，最后给明确的下一步动作和时限。
 3. 必须给出可执行的下一步，禁止"请您耐心等待""正在处理中"这类空话。
 4. 长度控制在 150 字以内，口语化，不要用客服腔。
@@ -126,6 +127,7 @@ DRAFT_PROMPT = ChatPromptTemplate.from_messages(
             "【工单分类】{category}\n"
             "【客户描述】{content}\n"
             "【订单信息】{order_info}\n"
+            "【工具查询结果】{tool_results}\n"
             "【知识库片段】\n{kb_context}\n"
             "【缺失信息】{missing_info}\n\n"
             "请输出回复草稿。",

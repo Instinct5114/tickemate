@@ -5,8 +5,7 @@
 2. 节点内部不抛异常：出错就写进 state，交给路由去转人工；
 3. USE_LLM=0 时每个节点都有离线兜底实现，保证没有 key 也能跑通全链路。
 
-Day4 的接入工作 = 把 classify / draft / selfcheck 里的 LLM 分支调通，
-输入输出契约不变，图一行都不用改。
+LLM 分支与离线兜底共用同一输入输出契约，切换 USE_LLM 不需要改图。
 """
 from __future__ import annotations
 
@@ -47,7 +46,7 @@ REQUIRED_INFO = {
 
 
 def _rule_classify(content: str, has_order: bool = False) -> ClassifyResult:
-    """离线分类：按关键词命中数打分。仅用于跑通链路，Day4 会被 LLM 取代。
+    """离线分类：按关键词命中数打分，LLM 不可用时的兜底实现。
 
     has_order：订单号可能来自登录态/工单系统（state 里的 order_id），
     不只在文本里。之前只看文本，导致"订单明明已在系统里"仍追问订单号。
@@ -87,8 +86,7 @@ def _extract_json(text: str) -> dict:
 def classify_node(state: dict) -> dict:
     """分类节点：判断工单类型、置信度、还缺什么信息。
 
-    Day4 真实实现：LLM + with_structured_output(ClassifyResult)，
-    失败降级到规则分类，保证链路不断。
+    LLM 模式用 with_structured_output(ClassifyResult)，失败降级规则分类。
     """
     content = state["raw_text"]
     trace_event(state.get("ticket_id", ""), "classify", input=content[:80])
@@ -160,7 +158,7 @@ def retrieve_node(state: dict) -> dict:
 
 
 def act_node(state: dict) -> dict:
-    """自主工具调用节点（Day4 启用）：让模型自己决定还要调什么工具。
+    """自主工具调用节点：让模型自己决定还要调什么工具。
 
     这是"Agent 而不是脚本"的关键证据 —— 调不调、调哪个、传什么参数，
     全部由模型根据工具说明书决定，代码只负责执行。
@@ -172,9 +170,22 @@ def act_node(state: dict) -> dict:
 
     tid = state.get("ticket_id", "")
     llm = get_llm().bind_tools(ALL_TOOLS)
-    msgs = state.get("messages", []) or [
-        HumanMessage(f"客户问题：{state['raw_text']}\n分类：{state.get('category','')}")
+    # 必须告诉模型当前会话的客户号/订单号，否则它调工具时只能瞎猜参数
+    # （实测把 C002 查成了 C001 的"普通客户"）。
+    context_lines = [
+        f"客户问题：{state['raw_text']}",
+        f"分类：{state.get('category', '')}",
+        f"客户号：{state.get('customer_id') or '未提供'}",
+        f"订单号：{state.get('order_id') or '未提供'}",
     ]
+    if state.get("order_info"):
+        oi = state["order_info"]
+        context_lines.append(
+            f"已查订单：状态{oi.get('status')}，金额¥{oi.get('amount')}，轨迹{oi.get('last_trace')}"
+        )
+    # 有历史消息时（多轮）保留，但把最新上下文作为最后一轮追加
+    msgs = list(state.get("messages", []))
+    msgs.append(HumanMessage("\n".join(context_lines)))
     try:
         ai: AIMessage = llm.invoke(msgs)
     except Exception as e:  # noqa: BLE001
@@ -187,18 +198,35 @@ def act_node(state: dict) -> dict:
 
     by_name = {t.name: t for t in ALL_TOOLS}
     tool_msgs = []
+    # 关键：工具结果不能只进 messages。draft_node 不读 messages，
+    # 所以把「工具名 + 参数 + 返回」结构化写进 tool_results，供草稿消费。
+    # 否则"自主调用"只是打印一行轨迹，对回复零影响。
+    tool_results = list(state.get("tool_results", []))
     for call in ai.tool_calls:
         fn = by_name.get(call["name"])
         if not fn:
             continue
+        args = dict(call["args"])
+        # 防御：模型可能传错/编造 ID（实测把 C002 查成 C001）。
+        # 会话里明确的客户号/订单号具有最高优先级。
+        if "customer_id" in args and state.get("customer_id"):
+            args["customer_id"] = state["customer_id"]
+        if "order_id" in args and state.get("order_id"):
+            args["order_id"] = state["order_id"]
         try:
-            out = fn.invoke(call["args"])
+            out = fn.invoke(args)
         except Exception as e:  # noqa: BLE001
             out = json.dumps({"error": str(e)}, ensure_ascii=False)
         tool_msgs.append(ToolMessage(content=str(out), tool_call_id=call["id"]))
+        tool_results.append({
+            "tool": call["name"],
+            "args": args,  # 记实际执行的参数（已纠偏），不是模型原始瞎传的
+            "result": str(out),
+        })
         trace_event(tid, "tool_call", tool=call["name"], args=call["args"])
 
     updates["messages"] = [ai, *tool_msgs]
+    updates["tool_results"] = tool_results
     updates["trace"] = state.get("trace", []) + [
         f"自主调用：{', '.join(c['name'] for c in ai.tool_calls)}"]
     return updates
@@ -207,7 +235,7 @@ def act_node(state: dict) -> dict:
 def draft_node(state: dict) -> dict:
     """生成回复草稿。
 
-    离线兜底用模板拼接；Day4 换成 LLM，并强制"只能依据检索到的片段作答"。
+    LLM 模式强制"只能依据检索片段和工具结果作答"，离线兜底用模板拼接。
     """
     tid = state.get("ticket_id", "")
     hits = [KbHit(**h) for h in state.get("kb_hits", [])]
@@ -217,11 +245,19 @@ def draft_node(state: dict) -> dict:
     if settings.use_llm:
         try:
             llm = get_llm(temperature=0.3)
+            # 把 act 节点自主调用的工具返回拼进草稿上下文。
+            # 这是"Agent 而不是脚本"的关键一环：模型看到自己查到的数据，
+            # 才能真正用它们作答（如查到客户是 VIP 就体现优先处理）。
+            tool_ctx = "\n".join(
+                f"- {r['tool']}({json.dumps(r.get('args', {}), ensure_ascii=False)}) → {r['result']}"
+                for r in state.get("tool_results", [])
+            ) or "无自主工具调用结果"
             prompt = DRAFT_PROMPT.format(
                 category=category,
                 content=state["raw_text"],
                 order_info=json.dumps(state.get("order_info"), ensure_ascii=False),
                 kb_context=ctx,
+                tool_results=tool_ctx,
                 missing_info="、".join(state.get("missing_info", [])) or "无",
             )
             draft = llm.invoke(prompt).content.strip()
@@ -263,7 +299,7 @@ def _template_draft(state: dict, hits: list[KbHit]) -> str:
 def selfcheck_node(state: dict) -> dict:
     """自检节点：决定这条草稿能不能直接发。
 
-    离线实现是规则版（够用且稳定）；Day4 可换成 LLM 质检并对比两者差异。
+    规则版质检够用且稳定；保留接口以便后续替换为 LLM-as-judge。
     """
     tid = state.get("ticket_id", "")
     draft = state.get("draft_reply", "")
