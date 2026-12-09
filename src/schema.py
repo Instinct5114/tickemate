@@ -119,3 +119,6 @@ class HealthOut(BaseModel):
     retrieval: dict = Field(default_factory=dict,
                             description="检索后端实况：backend/model/dim/key"
                             "（运维要能一眼看出向量检索是否真的在工作）")
+    build: dict = Field(default_factory=dict,
+                        description="构建身份：version/git_sha/build_time，"
+                        "用于确认容器里跑的是不是最新一次构建")

@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import os
 from contextlib import asynccontextmanager
 from typing import Optional
 
@@ -16,6 +17,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 
+from . import __version__
 from .cache import DRAFT_CACHE
 from .config import settings
 from .db import (feedback_stats, init_db, mark_adopted, save_feedback,
@@ -90,6 +92,20 @@ def demo_home():
     return FileResponse(demo_html_path(), media_type="text/html")
 
 
+def _build_info() -> dict:
+    """容器里跑的到底是哪个版本——排查"改了代码没生效"的第一现场。
+
+    GIT_SHA 由 Dockerfile 的 ARG 注入（CI 里传 ${{ github.sha }}）；
+    本地直接跑 python 时没有这两个变量，回落成 "dev"，不假装自己是某个镜像。
+    """
+    sha = os.getenv("GIT_SHA", "") or "dev"
+    return {
+        "version": __version__,
+        "git_sha": sha[:8] if sha != "dev" else sha,
+        "build_time": os.getenv("BUILD_TIME", "") or "",
+    }
+
+
 def _retrieval_info() -> dict:
     """检索后端实况。
 
@@ -123,6 +139,7 @@ def health() -> HealthOut:
         rate_limit_enabled=settings.rate_limit_enabled,
         cache=DRAFT_CACHE.stats(),
         retrieval=_retrieval_info(),
+        build=_build_info(),
     )
 
 

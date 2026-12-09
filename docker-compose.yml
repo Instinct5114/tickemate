@@ -1,26 +1,59 @@
+# 两种运行方式，同一份配置都支持：
+#
+#   A. 用 CI 构建好的镜像（推荐，快、可复现）
+#      docker compose pull && docker compose up -d
+#
+#   B. 用本地源码现构建（改了代码想立刻看效果）
+#      docker compose up -d --build
+#
+# IMAGE 变量决定拉哪个镜像，默认指向 GitHub 上的公开镜像仓库（GHCR）。
+# 想换私有仓库/Docker Hub，覆盖 IMAGE 即可：IMAGE=myrepo/agent:v1 docker compose up -d
+
+x-app-env: &app-env
+  USE_LLM: ${USE_LLM:-0}
+  EMBEDDING_BACKEND: ${EMBEDDING_BACKEND:-keyword}
+  CONFIDENCE_THRESHOLD: ${CONFIDENCE_THRESHOLD:-0.6}
+
 services:
   api:
-    build: .
+    image: ${IMAGE:-ghcr.io/instinct5114/tickemate:latest}
+    build:
+      context: .
+      args:
+        # 把提交号烤进镜像，容器里 /health 的 build.git_sha 就是它 ——
+        # "我改了代码怎么没生效"这种问题，先看这里再谈别的。
+        GIT_SHA: ${GIT_SHA:-local}
+        BUILD_TIME: ${BUILD_TIME:-}
     command: uvicorn src.api:app --host 0.0.0.0 --port 8000
     env_file:
       - path: .env
         required: false   # 无 .env 时用下方默认值（离线兜底），开箱即用
     environment:
-      USE_LLM: ${USE_LLM:-0}
-      EMBEDDING_BACKEND: ${EMBEDDING_BACKEND:-keyword}
-      CONFIDENCE_THRESHOLD: ${CONFIDENCE_THRESHOLD:-0.6}
+      <<: *app-env
     ports:
       - "8000:8000"
     volumes:
       - ./data:/app/data
       - ./logs:/app/logs
+    restart: unless-stopped
 
   ui:
-    build: .
+    image: ${IMAGE:-ghcr.io/instinct5114/tickemate:latest}
     command: streamlit run ui/app.py --server.address 0.0.0.0 --server.port 8501
     environment:
       API_BASE: http://api:8000
+      PRECACHE_KB: "0"     # 索引由 api 建，ui 不重复调 embedding 接口
     ports:
       - "8501:8501"
+    # ui 跑的是 streamlit（8501），镜像自带的健康检查打的是 8000，
+    # 不覆盖的话这个容器会一直是 unhealthy —— 明明服务正常，状态却是红的。
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys;sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health',timeout=4).status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
     depends_on:
-      - api
+      api:
+        condition: service_healthy
+    restart: unless-stopped

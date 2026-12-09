@@ -42,8 +42,31 @@ python -m src.graph           # 命令行跑通 3 条示例工单
 make api          # 后端，打开 http://127.0.0.1:8000/docs
 make ui           # Streamlit 控制台
 # 或
-docker compose up --build
+docker compose up -d --build
 ```
+
+### Docker 部署与"更新到最新"
+
+**先说清楚一件事：`git push` 不会改变任何正在运行的容器。** GitHub 是代码托管，Docker 是运行态，两者之间没有任何自动连线——中间那一步必须有人做。三条路，按场景选：
+
+| 场景 | 命令 | 耗时 | 适合 |
+|---|---|---|---|
+| **A. 有 CI 镜像（推荐）** | `docker compose pull && docker compose up -d` | 秒级 | 服务器部署、多台机器 |
+| **B. 本机有源码** | `git pull && docker compose up -d --build` | 分钟级 | 改完代码立刻看效果 |
+| C. 只改了 `.env` | `docker compose up -d`（不用 `--build`） | 秒级 | 换 key、调阈值 |
+
+镜像由 `.github/workflows/docker.yml` 在每次推送 main 时构建并推到 GHCR，标签 `latest` / `sha-<7位>` / `v*`。**用 A 路线的好处是：跑起来的那个镜像，就是 CI 里冒烟测过的那个**，不会出现"服务器上 pip 装出来一版、CI 测的是另一版"。
+
+**怎么确认容器里到底是不是最新的**：每个镜像都把提交号烤进去了，`/health` 直接能看：
+
+```bash
+curl -s localhost:8000/health | python3 -m json.tool | grep -A3 '"build"'
+# "build": { "version": "0.12.0", "git_sha": "519bfaf0", "build_time": "2026-..." }
+```
+
+对不上就说明没更新成功，别再从日志里猜。`docker compose ps` 看健康状态，`docker compose logs -f api` 看启动过程。
+
+> **注**：`docker compose config` 会把 `.env` 里的密钥明文打出来，截图贴群里前先过滤。
 
 ---
 
