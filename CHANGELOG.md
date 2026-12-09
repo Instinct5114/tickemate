@@ -399,3 +399,19 @@ MRR 0.9 → 0.95（正确片段排得更靠前）。
 - key 无效时：日志明确打印 401、`fallbacks` +1、检索仍走关键词，链路不断
 - 检索评测（auto 降级到 keyword）：recall@3 = 20/20 100%，MRR = 0.95
 - GitHub Actions：`CI completed success`（run 48299443318）
+
+**补记：key 401 的真实原因（调查结论）**
+
+后续查清了：这把 `sk-k61…5FCC` 来自 **DashVector（向量检索服务）** 控制台，
+不是百炼（模型服务）。两个是阿里云的不同产品，凭据不通用：
+
+| 产品 | 干什么 | 本项目是否需要 |
+|---|---|---|
+| DashVector | 存向量、算相似度（云端 Chroma 的替代） | 不需要（向量存本地 `.npz`） |
+| 百炼 DashScope | 算 embedding / 跑大模型 | **需要**，`text-embedding-v4` 在这边 |
+
+旁证：用该 key 调 DashVector 自己的接口，返回的是业务错误（`-2952 Invalid endpoint`）
+而不是鉴权失败——说明 key 本身有效，只是服务选错了。
+
+顺手补了 `scripts/check_embedding.py`：花 1 次调用把"key 能不能用"和
+"为什么不能用、下一步改哪里"直接打出来，省掉对着 401 猜的时间。
