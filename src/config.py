@@ -58,9 +58,10 @@ class Settings:
     )
     embedding_model: str = os.getenv("EMBEDDING_MODEL", "text-embedding-v4")
     embedding_dim: int = int(os.getenv("EMBEDDING_DIM", "1024"))
-    # 混合检索里向量的权重（0~1）。0.6 意味着语义为主、精确词为辅：
-    # 中文口语的语义匹配比字面重合可靠，但订单号这类精确 token 仍要靠关键词。
-    hybrid_vector_weight: float = float(os.getenv("HYBRID_VECTOR_WEIGHT", "0.6"))
+    # 早先这里有个 hybrid_vector_weight（加权求和用）。改成 RRF 倒数排名融合后
+    # 就没有"权重"这个概念了 —— RRF 只看名次不看分数，两路天然对等。
+    # 留着不删的后果是：改它完全没效果，却让人以为调过了（和 required_info
+    # 那种"配置齐全但没人读"是同一类坑），所以直接删掉。
 
     # ---- 服务
     host: str = os.getenv("HOST", "127.0.0.1")

@@ -465,3 +465,31 @@ MRR 0.9 → 0.95（正确片段排得更靠前）。
 
 98 项 pytest 全绿；容器内真实工单走通（物流专家 / 物流异常 0.95 / hybrid 命中停滞条款 /
 草稿引用真实轨迹）；`docker compose ps` 两个服务均 healthy。
+
+**补记（v0.13 收尾）：又抓到两个"配置好看但不生效"**
+
+上一轮删掉了 `required_info` 那个死字段，这次照着同一套思路把
+`.env.example` 的 29 个配置项逐个对了一遍代码，又发现两处：
+
+1. **`HYBRID_VECTOR_WEIGHT=0.6` 是死参数**。融合算法早从"加权求和"改成了
+   RRF（倒数排名融合），RRF 只看名次不看分数，**根本没有权重这个概念**。
+   参数还留在 config 和示例里，改它零效果——比不写更糟，因为会让人以为调过了。
+   → 删字段、删示例项，改成一句说明"为什么没有权重可调"。
+2. **三个真实可调的参数没写进示例**：`LLM_TIMEOUT` / `LLM_MAX_RETRIES`
+   （模型调用韧性）、`CHECKPOINTER`（多轮记忆是否跨进程持久化）。
+   功能都在，用户不知道能调——等于没有。
+
+**固化成测试**（`tests/test_config_contract.py`，3 项）
+
+光手工核对只解决这一次。加了契约测试：解析 `.env.example` 里每一项，
+断言代码里真的 `os.getenv` 过它。注入 `HYBRID_VECTOR_WEIGHT` 会立刻失败：
+
+```
+AssertionError: 这些配置项在 .env.example 里存在，但没有任何代码读取：['HYBRID_VECTOR_WEIGHT']
+```
+
+顺带两条：`settings` 不该再挂 `hybrid_vector_weight`；
+示例文件里不允许出现形如真实密钥的值（防误提交）。
+
+**验证**：101 项 pytest 全绿（新增 3 项）；容器重建后 `/health.build.git_sha`
+= 本地 HEAD（`8c44f32`），`version` 0.13.0，检索 `hybrid`、无降级原因。
