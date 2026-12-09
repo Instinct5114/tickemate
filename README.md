@@ -13,7 +13,7 @@
 | 多 Agent 编排 | 分诊 Supervisor 按分类派单给 5 个领域专家子图，各专家工具权限与岗位规范独立 |
 | 生成-审核分离 | 独立审核 Agent（Critic）做事实一致性校验，判不合格可**打回专家重写**（有收敛上限） |
 | 工单分类 | 五分类（物流异常 / 退款售后 / 账号问题 / 产品使用 / 其他），输出置信度 |
-| 知识库检索 | 检索处置规范（37 个片段，覆盖售前/物流/退款/账号/产品），回复不带来源标注但依据全留 trace，降低编造风险 |
+| 知识库检索 | 混合检索（千问 text-embedding-v4 向量 + bigram 关键词，RRF 融合），37 个片段覆盖售前/物流/退款/账号/产品；回复不带来源标注但依据全留 trace，降低编造风险 |
 | 自主工具调用 | 模型根据工具说明书自己决定调哪个工具、传什么参数（非硬编码流程） |
 | 置信度路由 | 置信度低于阈值 → 转人工；信息缺失 → 先追问客户 |
 | 人工反馈回流 | 客服改过的草稿写回 SQLite，采纳后进入草稿 few-shot，影响下一轮回复 |
@@ -109,7 +109,7 @@ tickemate/
 │   ├── state.py         LangGraph State 定义
 │   ├── schema.py        Pydantic 契约（自动生成 OpenAPI 文档）
 │   ├── db.py            SQLite 数据访问层
-│   ├── rag.py           切分 / 向量检索 / 关键词降级
+│   ├── rag.py           切分 / 向量检索 / 关键词 / 混合检索(RRF)
 │   ├── tools.py         工具集（模型看到的"说明书"就写在 docstring 里）
 │   ├── prompts.py       Prompt 模板（迭代时留版本）
 │   ├── nodes.py         图节点（每个节点都有离线兜底实现）
@@ -168,7 +168,11 @@ tickemate/
 | `USE_LLM` | `0` | `0` 离线兜底；`1` 接真实模型 |
 | `DEEPSEEK_API_KEY` | — | 模型密钥，只放 `.env`，不进仓库 |
 | `CONFIDENCE_THRESHOLD` | `0.6` | 转人工阈值 |
-| `EMBEDDING_BACKEND` | `auto` | `auto`/`minilm`/`keyword`，向量装不上自动降级 |
+| `EMBEDDING_BACKEND` | `auto` | `auto`/`hybrid`/`qwen`/`keyword`/`minilm`；auto = 有 key 走 hybrid，无 key 走 keyword |
+| `EMBEDDING_API_KEY` | — | 千问（百炼）API Key，**配了才会走向量检索** |
+| `EMBEDDING_BASE_URL` | 百炼 compatible-mode | 换 OpenAI/智谱/硅基流动只改这一个 |
+| `EMBEDDING_MODEL` | `text-embedding-v4` | 向量模型名 |
+| `EMBEDDING_DIM` | `1024` | 向量维度，必须与建库一致（改了就自动重建） |
 | `TOP_K` | `3` | 检索返回条数 |
 | `MAX_REVIEW_ROUND` | `1` | 审核 Agent 允许打回重写的次数（1 = 最多两版草稿） |
 | `CACHE_ENABLED` | `1` | 结果缓存开关（只缓存无订单上下文的纯政策问答） |
@@ -182,7 +186,7 @@ tickemate/
 
 ## 开发进度
 
-> 全部 10 天计划已完成，并完成两轮企业级加固（v0.7 / v0.8 / v0.9）：**72 项测试全绿**、26 条主评测 + 20 条独立检索评测通过。
+> 全部 10 天计划已完成，并完成两轮企业级加固（v0.7 / v0.8 / v0.9）：**88 项测试全绿**、26 条主评测 + 20 条独立检索评测通过。
 
 | 天 | 任务 | 状态 |
 |---|---|---|
@@ -280,7 +284,7 @@ scrape_configs:
 
 ## 已知问题与取舍
 
-1. **离线模式用关键词检索 + 同义词扩展**：无模型环境下用 bigram + 领域同义词兜底，独立标注集 recall@3 已达 100%；真向量检索（Chroma + 重排）仍是生产首选，`EMBEDDING_BACKEND=auto` 可开启，但需下载约 90MB 本地模型。
+1. **检索有两条路，质量口径不同**：不配 `EMBEDDING_API_KEY` 时走关键词 + 同义词扩展，独立标注集 recall@3 已达 100%（但那是 20 条标注集的上限，不等于真实长尾全覆盖）；配 key 后走向量 + 关键词混合检索，对同义改写和口语表达更稳。关键词路的分词是 bigram，遇到语序颠倒或跨句指代会失效——这是字符匹配的固有边界，不是 bug。
 2. **离线分类是规则匹配**：不配模型 key 时只识别典型关键词；配 `DEEPSEEK_API_KEY` 后切换为模型语义分类。
 3. **生产多实例需换 PostgreSQL + Redis 限流**：当前 SQLite WAL / 进程内限流是单机演示口径；`db.py` 与 `security.py` 的接口已抽象，替换实现不影响上层调用。
 4. **鉴权默认关闭**：公网演示链接开箱可用，靠限流防滥用；生产环境设 `AUTH_ENABLED=1` 并配 `API_KEYS` 白名单。
@@ -292,8 +296,20 @@ scrape_configs:
 
 ## 常见问题
 
-**没有 API key 能跑吗？** 能。`USE_LLM=0` 时全流程走离线兜底，链路完整可演示。
+**没有 API key 能跑吗？** 能。`USE_LLM=0` 时全流程走离线兜底：分类用规则、草稿用模板拼接、审核用规则质检。链路完整、可演示、可跑测试，但**草稿质量明显低于模型生成**（模板只能把最相关条款的第一句改写成话术）。离线是兜底，不是等价替代。
 
-**为什么不直接用向量库？** 向量库是默认项，`EMBEDDING_BACKEND=auto` 会优先用；只有在模型下载失败时才降级到关键词检索 —— 这是为了避免在环境问题上卡掉一整天。
+**DeepSeek 没有 embedding 接口怎么办？** 用**通义千问**的。DeepSeek 只提供 chat 接口，确实没有 embedding；而检索必须有人把文本转成向量。本项目接的是阿里云百炼 `text-embedding-v4`（Qwen3-Embedding 系列）：
 
-**DeepSeek 没有 embedding 接口怎么办？** 检索用的是 Chroma 默认的本地 ONNX 模型，不依赖任何厂商的 embedding API。
+| 项 | 值 |
+|---|---|
+| 协议 | OpenAI 兼容（`POST {base}/embeddings`），不绑私有 SDK |
+| 端点 | `https://dashscope.aliyuncs.com/compatible-mode/v1` |
+| 维度 | 1024（可选 2048/1536/1024/768/512/256/128/64） |
+| 单次上限 | 10 条输入 / 单行 8192 token（代码里已自动分片、自动截断） |
+| 免费额度 | 100 万 token，开通后 90 天内 |
+
+**chat 模型不需要跟着换。** 两者是独立配置：`DEEPSEEK_*` 管生成，`EMBEDDING_*` 管检索，可以 DeepSeek + 千问 embedding 混搭。要整套换成千问，只改 `DEEPSEEK_BASE_URL` / `MODEL_NAME` / `DEEPSEEK_API_KEY` 三个环境变量，业务代码一行不动（走的是 OpenAI 兼容协议）。
+
+**为什么不直接用 Chroma 自带的本地模型？** 因为它默认是 **all-MiniLM-L6-v2 —— 英文模型**，中文语义检索效果弱；而且首次使用要下载约 90MB ONNX 模型，CI 和内网经常卡在这里。此前项目为此长期跑关键词检索，"向量检索"实际上等于没做。现在默认 `EMBEDDING_BACKEND=auto`：**配了 `EMBEDDING_API_KEY` 就走混合检索，没配就走关键词** —— 按配置显式决策，不再"先赌一把再静默降级"。
+
+**为什么不干脆全用向量？** 因为关键词那一路有不可替代的地方：订单号、`7 天无理由`、`48 小时` 这类精确 token，向量反而不如字面匹配稳。所以做的是**混合检索**：两路各查一遍，用 RRF（倒数排名融合）合并。RRF 只看名次不看分数，天然免疫"余弦相似度 0.4~0.9 vs bigram 重合 0~1"这种尺度差异。
