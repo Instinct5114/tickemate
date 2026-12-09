@@ -372,3 +372,30 @@ MRR 0.9 → 0.95（正确片段排得更靠前）。
   而不是早期那种"编造时限"——后者已被 prompt 从源头堵住。
 - 滑窗打分只解决"长句稀释"，解决不了"语序颠倒/跨句指代"。
   那类问题要靠向量检索，而向量路仍未用真实 key 跑过。
+
+---
+
+## v0.12 · 接入真实 embedding key（失败）+ 公网同步 + 降级可诊断
+
+**这次做了什么**
+
+1. `.env` 写入千问 embedding 配置（`EMBEDDING_BACKEND=auto` + `text-embedding-v4` + 1024 维），
+   并尝试 `scripts/build_kb` 重建索引 → **401 `invalid_api_key`**，五家服务商全部拒绝：
+   百炼（国内 + 国际站）、硅基流动、智谱、DeepSeek、Moonshot。
+   结论：这把 key 无效（且长度/字符集不像百炼的 `sk-` + 32 位小写十六进制）。
+   → 已写进 `.env` 并标注实测结论；换有效 key 后重启即生效，代码一行不改。
+2. **降级路径做成可诊断的**：`/health` 的 `retrieval` 段新增
+   `target`（配置解析出的目标后端）与 `degraded_reason`（为什么退到关键词）。
+   原来的实现只报 `backend`，配了 key 但 key 无效时显示 `keyword`，
+   会被误读成"没配向量"——这和之前"文档说走向量、实际跑关键词"是同一类坑，
+   只是这次坑在可观测性上。
+3. **公网仓库同步**：`main` 从 v0.7（d3190b0）推到 v0.12（a17aac1），
+   `.github/workflows/ci.yml` 一并纳入版本管理（此前 PAT 缺 `workflow` 权限推不上去），
+   本次 CI 已跑通：**success**。
+
+**验证**
+
+- `pytest` 98 项全绿（新增 1 项：`/health` 必须暴露检索诊断字段）
+- key 无效时：日志明确打印 401、`fallbacks` +1、检索仍走关键词，链路不断
+- 检索评测（auto 降级到 keyword）：recall@3 = 20/20 100%，MRR = 0.95
+- GitHub Actions：`CI completed success`（run 48299443318）

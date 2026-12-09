@@ -285,6 +285,10 @@ scrape_configs:
 ## 已知问题与取舍
 
 1. **检索有两条路，质量口径不同**：不配 `EMBEDDING_API_KEY` 时走关键词 + 同义词扩展，独立标注集 recall@3 已达 100%（但那是 20 条标注集的上限，不等于真实长尾全覆盖）；配 key 后走向量 + 关键词混合检索，对同义改写和口语表达更稳。关键词路的分词是 bigram，遇到语序颠倒或跨句指代会失效——这是字符匹配的固有边界，不是 bug。
+   > **向量路仍未用真实 key 跑通**：手头这把 key 在百炼/硅基/智谱/DeepSeek/Moonshot 五家都返回 401（`invalid_api_key`），
+   > 所以向量代码虽已写并测过 16 项，端到端的真实 embedding 调用还没验证过。
+   > `EMBEDDING_BACKEND=auto` 下这种失败会**显式降级**：`/health` 的 `degraded_reason` 字段会写明 401 原因，
+   > `fallbacks` 计数 +1，不会假装向量在工作。
 2. **离线分类是规则匹配**：不配模型 key 时只识别典型关键词；配 `DEEPSEEK_API_KEY` 后切换为模型语义分类。
 3. **生产多实例需换 PostgreSQL + Redis 限流**：当前 SQLite WAL / 进程内限流是单机演示口径；`db.py` 与 `security.py` 的接口已抽象，替换实现不影响上层调用。
 4. **鉴权默认关闭**：公网演示链接开箱可用，靠限流防滥用；生产环境设 `AUTH_ENABLED=1` 并配 `API_KEYS` 白名单。
