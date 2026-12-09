@@ -23,6 +23,7 @@ def test_draft_prompt_contains_tool_results():
         tool_results=TOOL_CONTEXT,
         kb_context="（片段）",
         missing_info="无",
+        history_summary="",
     )
     assert "工具查询结果" in rendered
     assert "金牌会员" in rendered

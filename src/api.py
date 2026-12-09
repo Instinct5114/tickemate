@@ -80,6 +80,8 @@ def process_ticket(payload: TicketIn) -> TicketOut:
             content=payload.content,
             customer_id=payload.customer_id,
             order_id=payload.order_id,
+            thread_id=payload.thread_id,
+            history=[h.model_dump() for h in payload.history],
         )
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=f"处理失败：{e}") from e

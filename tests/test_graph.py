@@ -41,3 +41,30 @@ def test_multi_turn_uses_same_thread():
     a = run_ticket("T-905", "我的快递没动静", thread_id="sess-1")
     b = run_ticket("T-905", "单号是 A1002", thread_id="sess-1")
     assert a.ticket_id == b.ticket_id == "T-905"
+
+
+def test_multi_turn_history_roundtrip():
+    """显式传入 history 时，第二轮应拿到摘要并回传完整对话。"""
+    hist = [
+        {"role": "user", "content": "我的快递没动静"},
+        {"role": "assistant", "content": "请提供订单号"},
+    ]
+    out = run_ticket("T-906", "单号是 A1002", thread_id="sess-2", history=hist,
+                     order_id="A1002")
+    # 出参的 conversation 应包含历史两轮 + 本轮用户 + 本轮助手
+    roles = [t["role"] if isinstance(t, dict) else t.role for t in out.conversation]
+    assert roles[:2] == ["user", "assistant"]
+    assert roles[-1] == "assistant", "本轮应把助手回复写入对话历史"
+    assert len(roles) >= 4
+
+
+def test_multi_turn_recovers_from_checkpointer():
+    """即便客户端不传 history，同 thread_id 第二次也应从 checkpointer 恢复。"""
+    sid = "sess-checkpoint-3"
+    a = run_ticket("T-907", "快递三天没动", thread_id=sid)
+    assert len(a.conversation) >= 2
+    b = run_ticket("T-907", "补一下订单号 A1002", thread_id=sid, order_id="A1002")
+    # b 未传 history，但 conversation 里应带着 a 的用户消息
+    contents = [t["content"] if isinstance(t, dict) else t.content for t in b.conversation]
+    assert any("快递三天没动" in c for c in contents), "第二轮应恢复第一轮对话"
+    assert any("补一下订单号" in c for c in contents)

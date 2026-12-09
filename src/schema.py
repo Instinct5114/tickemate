@@ -25,12 +25,23 @@ class Category(str, Enum):
 CATEGORY_LIST = [c.value for c in Category]
 
 
+class ConversationTurn(BaseModel):
+    """对话历史中的一轮。role=user 为客户消息，role=assistant 为客服/Agent 回复。"""
+    role: str = Field(..., pattern="^(user|assistant)$")
+    content: str
+
+
 class TicketIn(BaseModel):
     """一次工单处理请求的入参。"""
     ticket_id: str = Field(..., description="工单号，形如 T-021")
     content: str = Field(..., min_length=2, description="客户原始描述")
     customer_id: Optional[str] = Field(None, description="客户号，形如 C001")
     order_id: Optional[str] = Field(None, description="订单号，形如 A1001")
+    thread_id: Optional[str] = Field(None, description="会话 ID，相同值即为同一会话（多轮）")
+    history: list[ConversationTurn] = Field(
+        default_factory=list,
+        description="本轮之前的对话历史；客户端持久化时传入，服务端据此接续上下文",
+    )
 
 
 class ClassifyResult(BaseModel):
@@ -72,6 +83,9 @@ class TicketOut(BaseModel):
         description="客户画像（等级/历史工单数/VIP），供客服坐席侧边栏展示",
     )
     missing_info: list[str] = Field(default_factory=list)
+    conversation: list[ConversationTurn] = Field(
+        default_factory=list, description="含本轮在内的完整对话历史，供前端持久化多轮"
+    )
     trace: list[str] = Field(default_factory=list, description="节点轨迹，调试与演示用")
 
 

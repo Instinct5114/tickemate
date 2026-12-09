@@ -54,7 +54,8 @@ CLASSIFY_PROMPT = ChatPromptTemplate.from_messages(
 def build_classify_messages(content: str, order_id: str = "", customer_id: str = "",
                             few_shot: list[tuple[str, str]] | None = None,
                             order_info: dict | None = None,
-                            customer_info: dict | None = None):
+                            customer_info: dict | None = None,
+                            history_summary: str = ""):
     """组装分类消息。few_shot 来自人工反馈回流。
 
     订单/客户上下文必须带"内容"而不只是编号：只说"订单号 A1002"，
@@ -65,7 +66,12 @@ def build_classify_messages(content: str, order_id: str = "", customer_id: str =
     for q, a in few_shot or []:
         msgs.append(HumanMessage(q))
         msgs.append(AIMessage(a))
-    ctx = [f"客户描述：{content}"]
+    ctx = []
+    if history_summary:
+        ctx.append(history_summary)
+        ctx.append("（当前描述要结合上面的历史理解；若本轮只是补充订单号/信息，"
+                   "应延续上一轮的问题类型，不要当成全新问题）")
+    ctx.append(f"客户描述：{content}")
     if order_id:
         ctx.append(f"订单号：{order_id}")
         if order_info:
@@ -124,13 +130,15 @@ DRAFT_PROMPT = ChatPromptTemplate.from_messages(
         ("system", DRAFT_SYSTEM),
         (
             "human",
+            "{history_summary}\n"
             "【工单分类】{category}\n"
             "【客户描述】{content}\n"
             "【订单信息】{order_info}\n"
             "【工具查询结果】{tool_results}\n"
             "【知识库片段】\n{kb_context}\n"
             "【缺失信息】{missing_info}\n\n"
-            "请输出回复草稿。",
+            "请输出回复草稿。若上面有历史对话，本轮回复要自然衔接（例如客户刚补上订单号，"
+            "就直接基于该单给出答复，不要重复追问已经补充过的信息）。",
         ),
     ]
 )

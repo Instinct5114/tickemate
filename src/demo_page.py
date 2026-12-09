@@ -202,7 +202,7 @@ DEMO_HTML = r"""<!DOCTYPE html>
       </div>
       <div id="login-bar" style="padding:10px 16px;background:#f8fafb;border-bottom:1px solid var(--line);font-size:12px;color:var(--sub);display:flex;align-items:center;gap:6px;flex-wrap:wrap">
         <span>👤 当前登录</span>
-        <select id="login-user" onchange="onUserChange()" style="border:1px solid var(--line);border-radius:7px;padding:4px 8px;font:inherit;font-size:12px;color:var(--ink);background:#fff">
+        <select id="login-user" style="border:1px solid var(--line);border-radius:7px;padding:4px 8px;font:inherit;font-size:12px;color:var(--ink);background:#fff">
           <option value="C002">C002 · 金牌会员</option>
           <option value="C001">C001 · 普通会员</option>
           <option value="C003">C003 · 银牌会员</option>
@@ -246,6 +246,17 @@ function onUserChange(){
     .map(o=>`<option value="${o.id}">${o.id} · ${o.s}</option>`).join('');
 }
 onUserChange();  // 初始化订单下拉
+// 多轮：按登录客户固定 thread_id，并维护对话历史传给后端，实现"接着上一轮聊"。
+// 切换登录客户时重置会话，避免把 A 的对话带到 B。
+let convHistory = [];
+let currentThread = '';
+function resetConversation(){
+  convHistory = [];
+  currentThread = 'U-' + $('login-user').value + '-' + String(Date.now()).slice(-6);
+  $('chat-body').innerHTML = '<div class="bubble bot">您好，我是智能客服小 T，请问有什么可以帮您？</div>';
+}
+$('login-user').addEventListener('change', ()=>{ onUserChange(); resetConversation(); });
+resetConversation();
 let userTurn = 0;
 function bubble(cls, text){
   const b = document.createElement('div');
@@ -270,7 +281,7 @@ async function sendUser(){
   const btn = $('chat-send');
   btn.disabled = true;
   const myTurn = ++userTurn;
-  bubble('me', text);
+    bubble('me', text);
   const t = typingBubble();
   try{
     // 登录态随消息带给 Agent：客户号 + 当前关联订单。
@@ -279,11 +290,15 @@ async function sendUser(){
     const oid = $('login-order').value;
     const r = await fetch('/tickets/process', {method:'POST',
       headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({ticket_id:'U-'+String(Date.now()).slice(-8), content:text,
-        customer_id:cid, order_id:oid})});
+      body: JSON.stringify({ticket_id:currentThread, thread_id:currentThread, content:text,
+        customer_id:cid, order_id:oid, history:convHistory})});
     const d = await r.json();
     if(myTurn !== userTurn) return;   // 已切换到新对话，丢弃过期结果
     t.remove();
+    // 用后端返回的完整对话覆盖本地历史，下一轮带上它实现真多轮记忆。
+    if(Array.isArray(d.conversation) && d.conversation.length){
+      convHistory = d.conversation.map(x=>({role:x.role, content:x.content}));
+    }
     // 把"带入的上下文"显性化，让客户知道客服已经看到自己的订单
     if((d.customer_info||d.order_info)){
       let bits=[];

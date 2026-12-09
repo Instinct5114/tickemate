@@ -104,7 +104,8 @@ def classify_node(state: dict) -> dict:
             o_info = query_order(oid) if oid else None
             c_info = query_customer(cid) if cid else None
             msgs = build_classify_messages(
-                content, oid, cid, few_shot, order_info=o_info, customer_info=c_info
+                content, oid, cid, few_shot, order_info=o_info, customer_info=c_info,
+                history_summary=state.get("history_summary", ""),
             )
             result = llm.with_structured_output(ClassifyResult).invoke(msgs)
         except Exception as e:  # noqa: BLE001
@@ -259,6 +260,7 @@ def draft_node(state: dict) -> dict:
                 kb_context=ctx,
                 tool_results=tool_ctx,
                 missing_info="、".join(state.get("missing_info", [])) or "无",
+                history_summary=state.get("history_summary", ""),
             )
             draft = llm.invoke(prompt).content.strip()
         except Exception as e:  # noqa: BLE001

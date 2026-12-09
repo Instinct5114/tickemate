@@ -30,8 +30,10 @@ from .nodes import (
     retrieve_node,
     selfcheck_node,
 )
-from .schema import Handoff, KbHit, TicketOut
+from .schema import ConversationTurn, Handoff, KbHit, TicketOut
 from .state import TicketState
+
+_MAX_HISTORY = 12  # 只带最近 12 轮，避免 prompt 越滚越长
 
 
 # ------------------------------------------------------------------ 路由
@@ -108,18 +110,59 @@ def get_graph():
 
 # ------------------------------------------------------------------ 对外入口
 
+def _history_to_summary(history: list[dict]) -> str:
+    """把对话历史压成一段可读摘要，注入分类/草稿 prompt。
+
+    只取文本，不塞结构化 messages——分类节点用 with_structured_output，
+    混入多轮 tool message 反而干扰它。摘要是"客户上一轮说了什么、Agent 怎么答的"
+    的自然语言，让模型知道"这单之前聊过"。
+    """
+    turns = [h for h in history if h.get("content")]
+    if not turns:
+        return ""
+    lines = []
+    for h in turns[-_MAX_HISTORY:]:
+        who = "客户" if h.get("role") == "user" else "客服"
+        lines.append(f"{who}：{h['content'][:160]}")
+    return "「本单历史对话（当前为第 %d 轮）」\n%s" % (
+        len(turns) // 2 + 1, "\n".join(lines)
+    )
+
+
 def run_ticket(
     ticket_id: str,
     content: str,
     customer_id: str | None = None,
     order_id: str | None = None,
     thread_id: str | None = None,
+    history: list[dict] | None = None,
 ) -> TicketOut:
     """处理一条工单，返回统一出参。
 
-    thread_id 相同即为同一会话：多轮追问时客户端带上它，
-    第二轮进来 Agent 能接着上一轮聊（这就是短期记忆）。
+    多轮记忆的两种来源（优先用客户端显式传入）：
+    1. history：客户端持久化的对话历史，跨服务重启也不丢，推荐；
+    2. checkpointer：同 thread_id 上一次执行留下的 conversation，作为兜底。
+    拿到历史后压成摘要注入 state，分类/草稿节点据此"接着上一轮聊"。
     """
+    sid = thread_id or ticket_id
+    graph = get_graph()
+    config = {"configurable": {"thread_id": sid}}
+
+    # 1) 取历史：显式传入优先，否则从 checkpointer 恢复
+    prior = history
+    if prior is None:
+        try:
+            snap = graph.get_state(config)
+            prior = (snap.values or {}).get("conversation", []) if snap else []
+        except Exception:  # noqa: BLE001 - 取不到历史不该让本轮失败
+            prior = []
+    prior = [h for h in (prior or []) if isinstance(h, dict) and h.get("content")][-_MAX_HISTORY:]
+    summary = _history_to_summary(prior)
+
+    # 2) 本轮历史文化：历史 + 当前客户消息（尚未有回复）
+    convo = [{"role": h.get("role", "user"), "content": h["content"]} for h in prior]
+    convo.append({"role": "user", "content": content})
+
     init_state: dict[str, Any] = {
         "ticket_id": ticket_id,
         "raw_text": content,
@@ -127,11 +170,23 @@ def run_ticket(
         "order_id": order_id or "",
         "retry_count": 0,
         "trace": [],
+        "conversation": convo,
+        "history_summary": summary,
     }
-    result = get_graph().invoke(
-        init_state,
-        config={"configurable": {"thread_id": thread_id or ticket_id}},
-    )
+    result = graph.invoke(init_state, config=config)
+
+    draft = result.get("draft_reply", "")
+    # 3) 把本轮助手回复写回 conversation 并落 checkpointer，
+    #    下一次同 thread_id 调用即便不传 history 也能接续。
+    full_convo = list(result.get("conversation") or convo)
+    if draft and (not full_convo or full_convo[-1].get("role") != "assistant"):
+        full_convo.append({"role": "assistant", "content": draft})
+    full_convo = full_convo[-_MAX_HISTORY:]
+    try:
+        graph.update_state(config, {"conversation": full_convo})
+    except Exception:  # noqa: BLE001 - 多轮持久化失败不影响本轮返回
+        pass
+
     # 客户画像随单返回：客服坐席需要看到"这是谁"才能定处理策略，
     # 与订单信息同属坐席侧边栏的上下文，不属于 Agent 决策链路。
     customer_info = None
@@ -142,13 +197,14 @@ def run_ticket(
         ticket_id=ticket_id,
         category=result.get("category", ""),
         confidence=result.get("confidence", 0.0),
-        draft_reply=result.get("draft_reply", ""),
+        draft_reply=draft,
         need_human=result.get("need_human", False),
         handoff=Handoff(**result["handoff"]) if result.get("handoff") else None,
         kb_hits=[KbHit(**h) for h in result.get("kb_hits", [])],
         order_info=result.get("order_info"),
         customer_info=customer_info,
         missing_info=result.get("missing_info", []),
+        conversation=[ConversationTurn(**t) for t in full_convo],
         trace=result.get("trace", []),
     )
 

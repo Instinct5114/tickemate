@@ -15,6 +15,8 @@ class TicketState(TypedDict, total=False):
     customer_id: str                 # 客户号（登录态/工单系统带入）
     order_id: str                    # 订单号（登录态/工单系统带入，或从原文提取）
     messages: Annotated[list[BaseMessage], add_messages]
+    conversation: list[dict]         # 用户可见的干净对话历史 [{role,content}]，跨轮累积
+    history_summary: str             # 上一轮对话摘要，注入分类/草稿 prompt 实现真多轮
     category: str                    # 分类结果
     confidence: float                # 置信度 0–1
     missing_info: list[str]          # 缺失的必要信息
