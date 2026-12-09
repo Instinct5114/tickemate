@@ -12,7 +12,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 
@@ -22,6 +22,7 @@ from .graph import run_ticket
 from .logging_conf import fallback_counts, read_trace, setup_logging
 from .rag import get_kb
 from .schema import HealthOut, TicketIn, TicketOut
+from .security import guard
 from .tools import ALL_TOOLS
 
 @asynccontextmanager
@@ -68,11 +69,13 @@ def health() -> HealthOut:
         tools=len(ALL_TOOLS),
         use_llm=settings.use_llm,
         fallbacks=dict(fallback_counts()),
+        auth_enabled=settings.auth_enabled,
+        rate_limit_enabled=settings.rate_limit_enabled,
     )
 
 
 @app.post("/tickets/process", response_model=TicketOut)
-def process_ticket(payload: TicketIn) -> TicketOut:
+def process_ticket(payload: TicketIn, _=Depends(guard)) -> TicketOut:
     """处理一条工单。thread_id 缺省用工单号，传入相同值即为同一会话（多轮）。"""
     try:
         return run_ticket(
@@ -94,7 +97,7 @@ def stats() -> dict:
 
 @app.post("/feedback")
 def feedback(ticket_id: str, ai_draft: str, human_reply: str,
-             category: Optional[str] = None) -> dict:
+             category: Optional[str] = None, _=Depends(guard)) -> dict:
     """人工改完草稿后回写，作为后续 few-shot 的素材来源。"""
     fid = save_feedback(ticket_id, ai_draft, human_reply, category or "")
     return {"ok": True, "feedback_id": fid}

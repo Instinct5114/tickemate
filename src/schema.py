@@ -96,3 +96,5 @@ class HealthOut(BaseModel):
     use_llm: bool = False
     fallbacks: dict[str, int] = Field(default_factory=dict,
                                       description="进程内降级/异常计数，用于可观测性")
+    auth_enabled: bool = False
+    rate_limit_enabled: bool = False

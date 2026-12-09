@@ -25,8 +25,7 @@ class Settings:
     temperature: float = float(os.getenv("TEMPERATURE", "0.0"))
 
     # ---- 主开关：USE_LLM=0 时全部节点走离线兜底逻辑
-    # Day1-Day3 保持 0，让链路在没有 key 的情况下也能跑通、能演示；
-    # Day4 接入真实模型后置 1。
+    # 0 = 离线兜底（无 key 也能跑通）；1 = 接真实模型，超时自动回退离线。
     use_llm: bool = _b("USE_LLM", False)
 
     # ---- 路由阈值
@@ -41,7 +40,7 @@ class Settings:
 
     # ---- 检索后端：auto | minilm | keyword
     # auto = 优先向量检索，装不上 embedding 模型时自动退化为关键词检索。
-    # 这个降级设计是为了让你在 Day3 不会因为下载模型失败而卡一整天。
+    # 降级设计：向量模型不可用时自动退回关键词检索，链路不中断。
     embedding_backend: str = os.getenv("EMBEDDING_BACKEND", "auto")
     top_k: int = int(os.getenv("TOP_K", "3"))
 
@@ -49,6 +48,16 @@ class Settings:
     host: str = os.getenv("HOST", "127.0.0.1")
     port: int = int(os.getenv("PORT", "8000"))
     hf_endpoint: str = os.getenv("HF_ENDPOINT", "")
+
+    # ---- 安全：鉴权与限流（企业级接口必备）
+    # 鉴权默认关闭，保证公网演示开箱可用；生产环境置 1 并配 API_KEYS 白名单。
+    auth_enabled: bool = _b("AUTH_ENABLED", False)
+    api_keys: str = os.getenv("API_KEYS", "")          # 逗号分隔的白名单
+    demo_api_key: str = os.getenv("DEMO_API_KEY", "")  # 演示页专用 key（开启鉴权时前端带上）
+    # 限流默认开启：即使鉴权关闭，也能防匿名刷接口烧掉 LLM 额度。
+    rate_limit_enabled: bool = _b("RATE_LIMIT_ENABLED", True)
+    rate_limit_qpm: int = int(os.getenv("RATE_LIMIT_QPM", "30"))    # 每客户端每分钟请求数
+    rate_limit_day: int = int(os.getenv("RATE_LIMIT_DAY", "1000"))  # 每客户端每日请求数
 
     extra: dict = field(default_factory=dict)
 

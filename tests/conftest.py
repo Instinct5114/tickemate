@@ -21,6 +21,8 @@ os.environ.update(
         "EMBEDDING_BACKEND": "keyword",      # 关键词检索零依赖，测试可复现
         "KB_DIR": os.path.join(ROOT, "data", "kb"),
         "CHECKPOINTER": "memory",
+        "RATE_LIMIT_ENABLED": "0",   # 测试不打限流，限流行为用专门用例直接测 limiter
+        "AUTH_ENABLED": "0",
     }
 )
 
