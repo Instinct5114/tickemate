@@ -415,3 +415,53 @@ MRR 0.9 → 0.95（正确片段排得更靠前）。
 
 顺手补了 `scripts/check_embedding.py`：花 1 次调用把"key 能不能用"和
 "为什么不能用、下一步改哪里"直接打出来，省掉对着 401 猜的时间。
+
+---
+
+## v0.13 · 向量检索真正跑通 + Docker 更新链路补全
+
+**一、embedding key 换成百炼，向量路第一次端到端验证**
+
+之前那把 key 来自 DashVector（向量检索服务），与百炼（模型服务）是两个产品，怎么调都 401。
+这次换成百炼的 key，`text-embedding-v4` / 1024 维，38 个片段建库成功：
+
+| 指标 | keyword 兜底 | hybrid（向量+关键词 RRF） |
+|---|---|---|
+| recall@3 | 20/20 100% | 20/20 100% |
+| MRR@3 | 0.950 | **0.975** |
+| 口语“东西一直卡在半路没人管” | **0 命中** | 命中「快递停滞超 48 小时」 |
+| 跨句“买的东西还没收到，这种情况怎么赔付” | **0 命中** | 命中 3 条 |
+
+关键词路在 20 条标注集上本来就是 100%——所以评测数字**看不出向量好在哪**，
+真正能说明问题的是标注集之外的口语/跨句问法：那两条例子里 keyword 一条都没召回。
+这也是为什么 README 里的对比表是"难例对比"而不是只堆指标。
+
+**二、Docker 更新机制补全（用户问“github 更新了 docker 怎么更新”）**
+
+原来只有 `build: .`，意味着**必须在有源码的机器上重建**，且 `docker compose up -d`
+不会自动拉新代码。改成三件事：
+
+1. `.github/workflows/docker.yml`：推送 main 即构建并推到 GHCR，
+   标签 `latest` / `sha-<7位>` / `v*`；**推完立刻拉回来跑一遍冒烟**，
+   断言 `/health` 200 且 `build.git_sha` 与本次提交一致——推了不验等于没做。
+2. `docker-compose.yml`：同时写 `image:` 和 `build:`，
+   `pull` 走 CI 产物、`--build` 走本地源码，一份配置两种用法；
+   `GIT_SHA` 作为 build-arg 烤进镜像。
+3. `/health` 新增 `build: {version, git_sha, build_time}`：
+   “容器里跑的到底是不是最新”——直接看这里，不用翻日志猜。
+
+**顺手修掉三个只有在真跑容器时才会暴露的问题**
+
+- **挂载卷遮蔽镜像内容**：`./data:/app/data` 会盖住镜像里的 `/app/data/kb`，
+  宿主机 `data/` 为空时容器里一个字都读不到，检索直接 0 命中。
+  → 镜像里另存 `/opt/kb-seed`，entrypoint 发现为空就补回（实测：空目录启动后自动恢复 5 个文件 / 38 片段）。
+- **向量索引进不了镜像**：`.npz` 文件名带知识库内容指纹，塞进镜像必然与挂载的 KB 对不上。
+  → entrypoint 首次启动时在容器内建一次（实测：自动调 embedding、生成 136KB 索引、状态转 hybrid）。
+- **ui 容器永远 unhealthy**：镜像自带的健康检查打 8000，而 streamlit 在 8501。
+  → compose 里给 ui 覆盖成 `/_stcore/health`；`depends_on: condition: service_healthy` 也随之真正生效
+  （实测：api healthy 之后 ui 才启动）。
+
+**验证**
+
+98 项 pytest 全绿；容器内真实工单走通（物流专家 / 物流异常 0.95 / hybrid 命中停滞条款 /
+草稿引用真实轨迹）；`docker compose ps` 两个服务均 healthy。
