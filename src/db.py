@@ -44,13 +44,14 @@ CREATE TABLE IF NOT EXISTS tickets (
     created_at   TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
--- 人工反馈回流表：客服改过的草稿存在这里，后续可作为 few-shot 样例
+-- 人工反馈回流表：客服改过的草稿存在这里，采纳后作为 few-shot 样例
 CREATE TABLE IF NOT EXISTS feedback (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     ticket_id    TEXT,
     ai_draft     TEXT,
     human_reply  TEXT,
     category     TEXT,
+    adopted      INTEGER DEFAULT 1,   -- 1=采纳为 few-shot；0=已丢弃(脏反馈不污染)
     created_at   TEXT DEFAULT CURRENT_TIMESTAMP
 );
 """
@@ -208,6 +209,10 @@ def init_db(reset: bool = False) -> None:
             for t in ("feedback", "tickets", "customers", "orders"):
                 cur.execute(f"DROP TABLE IF EXISTS {t}")
         cur.executescript(SCHEMA)
+        # 轻量迁移：旧库可能没有 adopted 列，补上（幂等）
+        cols = {r["name"] for r in cur.execute("PRAGMA table_info(feedback)").fetchall()}
+        if "adopted" not in cols:
+            cur.execute("ALTER TABLE feedback ADD COLUMN adopted INTEGER DEFAULT 1")
         cur.executemany("INSERT OR IGNORE INTO customers VALUES (?,?,?,?)", SEED_CUSTOMERS)
         cur.executemany("INSERT OR IGNORE INTO orders VALUES (?,?,?,?,?,?,?)", SEED_ORDERS)
         cur.executemany(
@@ -253,22 +258,57 @@ def save_ticket(ticket_id: str, content: str, category: str = "",
         )
 
 
-def save_feedback(ticket_id: str, ai_draft: str, human_reply: str, category: str = "") -> int:
-    """人工改过的草稿写回，作为后续 few-shot 样例的来源。"""
+def save_feedback(ticket_id: str, ai_draft: str, human_reply: str, category: str = "",
+                  adopted: bool = True) -> int:
+    """人工改过的草稿写回，作为后续 few-shot 样例的来源。
+
+    adopted=False 用于标记脏反馈（误操作/不适用），这类不进 few-shot。
+    """
     with get_conn() as conn:
         cur = conn.execute(
-            "INSERT INTO feedback(ticket_id, ai_draft, human_reply, category) VALUES (?,?,?,?)",
-            (ticket_id, ai_draft, human_reply, category),
+            "INSERT INTO feedback(ticket_id, ai_draft, human_reply, category, adopted)"
+            " VALUES (?,?,?,?,?)",
+            (ticket_id, ai_draft, human_reply, category, int(adopted)),
         )
         return int(cur.lastrowid or 0)
 
 
-def recent_feedback(limit: int = 3) -> list[dict]:
-    """取出最近若干条人工回复，Day7 用于拼 few-shot。"""
+def recent_feedback(limit: int = 3, adopted_only: bool = True) -> list[dict]:
+    """取出最近若干条采纳的人工回复，作为 few-shot 素材。
+
+    只取采纳的：脏反馈进 few-shot 会把模型带偏，这是反馈闭环的质量闸门。
+    """
     with get_conn() as conn:
+        where = "WHERE adopted=1" if adopted_only else ""
         rows = conn.execute(
-            "SELECT ticket_id, ai_draft, human_reply, category FROM feedback"
-            " ORDER BY id DESC LIMIT ?",
+            f"SELECT ticket_id, ai_draft, human_reply, category FROM feedback"
+            f" {where} ORDER BY id DESC LIMIT ?",
             (limit,),
         ).fetchall()
     return [dict(r) for r in rows]
+
+
+def mark_adopted(feedback_id: int, adopted: bool) -> bool:
+    """标记某条反馈是否采纳。返回是否命中。"""
+    with get_conn() as conn:
+        cur = conn.execute(
+            "UPDATE feedback SET adopted=? WHERE id=?", (int(adopted), feedback_id)
+        )
+        return cur.rowcount > 0
+
+
+def feedback_stats() -> dict:
+    """反馈闭环看板：总量、采纳量、采纳率、涉及分类。"""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT COUNT(*) AS n, SUM(adopted) AS adopted, category FROM feedback"
+            " GROUP BY category"
+        ).fetchall()
+    total = sum(r["n"] for r in rows)
+    adopted = sum(r["adopted"] or 0 for r in rows)
+    return {
+        "total": total,
+        "adopted": adopted,
+        "adopt_rate": round(adopted / total, 3) if total else 0.0,
+        "by_category": {r["category"]: r["n"] for r in rows},
+    }

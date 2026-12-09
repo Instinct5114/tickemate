@@ -24,6 +24,7 @@ def test_draft_prompt_contains_tool_results():
         kb_context="（片段）",
         missing_info="无",
         history_summary="",
+        feedback_fewshot="（暂无同类人工修正参考）",
     )
     assert "工具查询结果" in rendered
     assert "金牌会员" in rendered

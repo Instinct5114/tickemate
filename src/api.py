@@ -17,7 +17,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 
 from .config import settings
-from .db import init_db, save_feedback, ticket_stats
+from .db import (feedback_stats, init_db, mark_adopted, save_feedback,
+                 ticket_stats)
 from .graph import run_ticket
 from .logging_conf import fallback_counts, read_trace, setup_logging
 from .rag import get_kb
@@ -97,10 +98,29 @@ def stats() -> dict:
 
 @app.post("/feedback")
 def feedback(ticket_id: str, ai_draft: str, human_reply: str,
-             category: Optional[str] = None, _=Depends(guard)) -> dict:
-    """人工改完草稿后回写，作为后续 few-shot 的素材来源。"""
-    fid = save_feedback(ticket_id, ai_draft, human_reply, category or "")
+             category: Optional[str] = None, adopted: bool = True,
+             _=Depends(guard)) -> dict:
+    """人工改完草稿后回写，作为后续 few-shot 的素材来源。
+
+    adopted=False 可标记脏反馈，这类不会被用于 few-shot。
+    """
+    fid = save_feedback(ticket_id, ai_draft, human_reply, category or "", adopted)
     return {"ok": True, "feedback_id": fid}
+
+
+@app.patch("/feedback/{feedback_id}/adopt")
+def set_feedback_adopted(feedback_id: int, adopted: bool, _=Depends(guard)) -> dict:
+    """标记一条反馈是否采纳为 few-shot 素材。"""
+    ok = mark_adopted(feedback_id, adopted)
+    if not ok:
+        raise HTTPException(status_code=404, detail="反馈记录不存在")
+    return {"ok": True, "feedback_id": feedback_id, "adopted": adopted}
+
+
+@app.get("/feedback/stats")
+def feedback_overview() -> dict:
+    """反馈闭环看板：总量/采纳率/分类分布。"""
+    return feedback_stats()
 
 
 @app.get("/trace/{ticket_id}")

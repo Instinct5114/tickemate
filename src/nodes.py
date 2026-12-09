@@ -253,6 +253,13 @@ def draft_node(state: dict) -> dict:
                 f"- {r['tool']}({json.dumps(r.get('args', {}), ensure_ascii=False)}) → {r['result']}"
                 for r in state.get("tool_results", [])
             ) or "无自主工具调用结果"
+            # 反馈闭环：同类问题人工改过的回复作为 few-shot，只学语气结构。
+            # 这是"反馈真正影响下一轮"的落点，而不只是写进库里没人用。
+            fb = recent_feedback(2)
+            fb = [f for f in fb if not category or not f.get("category")
+                  or f["category"] == category][:2]
+            fb_ctx = "\n".join(f"客户改后回复：{f['human_reply'][:120]}" for f in fb) \
+                or "（暂无同类人工修正参考）"
             prompt = DRAFT_PROMPT.format(
                 category=category,
                 content=state["raw_text"],
@@ -261,6 +268,7 @@ def draft_node(state: dict) -> dict:
                 tool_results=tool_ctx,
                 missing_info="、".join(state.get("missing_info", [])) or "无",
                 history_summary=state.get("history_summary", ""),
+                feedback_fewshot=fb_ctx,
             )
             draft = llm.invoke(prompt).content.strip()
         except Exception as e:  # noqa: BLE001
