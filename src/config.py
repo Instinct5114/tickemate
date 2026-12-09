@@ -59,6 +59,11 @@ class Settings:
     rate_limit_qpm: int = int(os.getenv("RATE_LIMIT_QPM", "30"))    # 每客户端每分钟请求数
     rate_limit_day: int = int(os.getenv("RATE_LIMIT_DAY", "1000"))  # 每客户端每日请求数
 
+    # ---- 模型调用韧性：超时 + 重试
+    # 不设超时是大忌：上游卡住会一直占着工作线程，几个请求就能把服务拖垮。
+    llm_timeout: float = float(os.getenv("LLM_TIMEOUT", "30"))
+    llm_max_retries: int = int(os.getenv("LLM_MAX_RETRIES", "2"))
+
     extra: dict = field(default_factory=dict)
 
 
@@ -83,4 +88,6 @@ def get_llm(temperature: float | None = None):
         api_key=settings.api_key,
         base_url=settings.base_url,
         temperature=settings.temperature if temperature is None else temperature,
+        timeout=settings.llm_timeout,        # 单次调用超时，防上游卡死
+        max_retries=settings.llm_max_retries,  # 网络抖动自动重试
     )

@@ -31,6 +31,7 @@ from .nodes import (
     retrieve_node,
     selfcheck_node,
 )
+from .pii import mask_pii
 from .schema import ConversationTurn, Handoff, KbHit, TicketOut
 from .state import TicketState
 
@@ -150,6 +151,10 @@ def run_ticket(
     graph = get_graph()
     config = {"configurable": {"thread_id": sid}}
 
+    # 0) PII 脱敏：手机号/身份证/银行卡/邮箱不进模型、不落 trace。
+    #    在入口统一做，保证后续所有节点看到的都是脱敏文本。
+    content = mask_pii(content)
+
     # 1) 取历史：显式传入优先，否则从 checkpointer 恢复
     prior = history
     if prior is None:
@@ -160,6 +165,7 @@ def run_ticket(
             log("warning", "读取多轮历史失败，按单轮处理", error=str(e))
             prior = []
     prior = [h for h in (prior or []) if isinstance(h, dict) and h.get("content")][-_MAX_HISTORY:]
+    prior = [{"role": h.get("role", "user"), "content": mask_pii(h["content"])} for h in prior]
     summary = _history_to_summary(prior)
 
     # 2) 本轮历史文化：历史 + 当前客户消息（尚未有回复）
