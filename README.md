@@ -55,7 +55,7 @@ docker compose up -d --build
 | **B. 本机有源码** | `git pull && docker compose up -d --build` | 分钟级 | 改完代码立刻看效果 |
 | C. 只改了 `.env` | `docker compose up -d`（不用 `--build`） | 秒级 | 换 key、调阈值 |
 
-镜像由 `.github/workflows/docker.yml` 在每次推送 main 时构建并推到 GHCR，标签 `latest` / `sha-<7位>` / `v*`。**用 A 路线的好处是：跑起来的那个镜像，就是 CI 里冒烟测过的那个**，不会出现"服务器上 pip 装出来一版、CI 测的是另一版"。
+镜像地址：**`ghcr.io/instinct5114/tickemate`**（公开，匿名可拉），由 `.github/workflows/docker.yml` 在每次推送 main 时构建并发布，标签 `latest` / `sha-<7位>` / `v*`。发布后 CI 会立刻把镜像拉回来跑一遍冒烟，断言 `/health` 200 且 `build.git_sha` 与本次提交一致。**用 A 路线的好处是：跑起来的那个镜像，就是 CI 里冒烟测过的那个**，不会出现"服务器上 pip 装出来一版、CI 测的是另一版"。
 
 **怎么确认容器里到底是不是最新的**：每个镜像都把提交号烤进去了，`/health` 直接能看：
 
