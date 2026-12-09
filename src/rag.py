@@ -17,6 +17,7 @@ from typing import Optional
 
 from .config import settings
 from .schema import KbHit
+from .synonyms import expand_query
 
 # ------------------------------------------------------------------ 切分
 
@@ -89,12 +90,18 @@ class KeywordIndex:
         self.chunks = chunks
 
     def search(self, query: str, top_k: int = 3) -> list[KbHit]:
-        scored = [
-            KbHit(text=c["text"], source=c["source"],
-                  score=round(_keyword_score(query, c["text"], c.get("source", "")), 3))
-            for c in self.chunks
-        ]
-        scored = [s for s in scored if s.score > 0.12]
+        # 多路检索：原 query + 同义词扩展 query，取每块的最高分。
+        # 书面语走原路（分数不变，评测集稳定）；口语走扩展路拉高召回。
+        queries = expand_query(query)
+        scored: list[KbHit] = []
+        for c in self.chunks:
+            best = max(
+                _keyword_score(q, c["text"], c.get("source", "")) for q in queries
+            )
+            if best > 0.12:
+                scored.append(
+                    KbHit(text=c["text"], source=c["source"], score=round(best, 3))
+                )
         scored.sort(key=lambda x: x.score, reverse=True)
         return scored[:top_k]
 

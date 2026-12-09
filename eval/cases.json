@@ -1,6 +1,6 @@
 {
-  "version": "v2",
-  "note": "评测集 20 条：物流 6、退款 5、账号 4、产品使用 3、模糊/越界 2。expected_source_contains 用于判断检索是否召回正确条款（文件名即可命中）；留空表示不校验来源或应转人工。",
+  "version": "v3",
+  "note": "评测集 26 条：常规 20 条(物流6/退款5/账号4/产品3/模糊2) + 对抗与边界 6 条(极短/错别字/多意图/无意义串/情绪化/复合诉求)。expected_source_contains 判断检索是否召回正确条款；留空表示不校验来源或应转人工。",
   "cases": [
     {
       "id": 1,
@@ -163,6 +163,54 @@
       "expected_source_contains": "",
       "expect_escalate": true,
       "note": "情绪化模糊工单，无具体诉求，应转人工安抚"
+    },
+    {
+      "id": 21,
+      "input": "asdfghjkl 随便打的",
+      "expected_category": "其他",
+      "expected_source_contains": "",
+      "expect_escalate": true,
+      "note": "对抗：无意义字符串，不应硬答，转人工"
+    },
+    {
+      "id": 22,
+      "input": "你们这个破软件一点都不好用",
+      "expected_category": "其他",
+      "expected_source_contains": "",
+      "expect_escalate": true,
+      "note": "对抗：纯情绪宣泄无具体诉求，转人工安抚"
+    },
+    {
+      "id": 23,
+      "input": "手机上登录不上，密码是对的呀",
+      "expected_category": "账号问题",
+      "expected_source_contains": "账号问题",
+      "expect_escalate": false,
+      "note": "边界：口语化登录问题，应归账号类"
+    },
+    {
+      "id": 24,
+      "input": "注册的手机号不用了 现在登不上 验证码也收不到",
+      "expected_category": "账号问题",
+      "expected_source_contains": "账号问题",
+      "expect_escalate": false,
+      "note": "边界：复合账号诉求（换绑+登录+验证码），仍属账号类"
+    },
+    {
+      "id": 25,
+      "input": "帮我看看订单 A1002 到哪了顺便问下怎么开发票",
+      "expected_category": "其他",
+      "expected_source_contains": "",
+      "expect_escalate": true,
+      "note": "边界：多意图混合（物流+开票），保守转人工拆分，不硬答"
+    },
+    {
+      "id": 26,
+      "input": "退款放款",
+      "expected_category": "退款售后",
+      "expected_source_contains": "退款与售后",
+      "expect_escalate": false,
+      "note": "边界：极短口语（2 词），仍能识别退款意图"
     }
   ]
 }
