@@ -31,6 +31,9 @@ class Settings:
     # ---- 路由阈值
     confidence_threshold: float = float(os.getenv("CONFIDENCE_THRESHOLD", "0.6"))
     max_retry: int = int(os.getenv("MAX_RETRY", "1"))
+    # 审核 Agent 允许打回重写的次数。默认 1 次（最多产出 2 版草稿）：
+    # 打回一次还不合格，说明该问题的知识覆盖本身有问题，继续重写只是烧额度。
+    max_review_round: int = int(os.getenv("MAX_REVIEW_ROUND", "1"))
 
     # ---- 存储路径
     sqlite_path: str = os.getenv("SQLITE_PATH", "./data/ticket.db")

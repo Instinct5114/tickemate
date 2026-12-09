@@ -26,5 +26,12 @@ class TicketState(TypedDict, total=False):
     draft_reply: str                 # 回复草稿
     need_human: bool                 # 是否转人工
     handoff: dict                    # 转人工交接单
-    retry_count: int                 # 自检打回次数，防死循环
+    retry_count: int                 # 审核打回次数，防死循环
     trace: list[str]                 # 节点轨迹，演示时打印用
+
+    # ---- 多 Agent 协作字段
+    assigned_expert: str             # 分诊派给哪个专家（logistics/refund/...）
+    expert_name: str                 # 专家展示名（物流专家），供前端与轨迹展示
+    review_issues: list[str]         # 审核 Agent 打回时列出的问题，重写时注入草稿
+    review_round: int                # 审核轮次，区分首轮与复审
+    review_history: list[dict]       # 每轮审核结论 [{round, passed, issues, method}]

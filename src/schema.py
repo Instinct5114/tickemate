@@ -93,6 +93,12 @@ class TicketOut(BaseModel):
         description="客户画像（等级/历史工单数/VIP），供客服坐席侧边栏展示",
     )
     missing_info: list[str] = Field(default_factory=list)
+    assigned_expert: str = Field("", description="分诊派给哪个专家（logistics/refund/...）")
+    expert_name: str = Field("", description="专家展示名，如「物流专家」")
+    review_history: list[dict] = Field(
+        default_factory=list,
+        description="每轮审核结论 [{round, passed, issues, method}]，多 Agent 协作留痕",
+    )
     conversation: list[ConversationTurn] = Field(
         default_factory=list, description="含本轮在内的完整对话历史，供前端持久化多轮"
     )

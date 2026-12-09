@@ -40,7 +40,7 @@ def test_selfcheck_falls_back_to_rule_on_llm_error():
     with patch("src.nodes.settings.use_llm", True), patch("src.nodes.get_llm") as mock_llm:
         mock_llm.return_value.with_structured_output.return_value.invoke.side_effect = RuntimeError("timeout")
         out = selfcheck_node(dict(BASE))
-    assert "自检[rule]" in out["trace"][-1], "应记录降级到规则质检"
+    assert "审核[rule]" in out["trace"][-1], "应记录降级到规则质检"
     assert isinstance(out["need_human"], bool)
 
 

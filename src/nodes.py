@@ -17,6 +17,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from .config import get_llm, settings
 from .db import query_customer, query_order, recent_feedback, save_ticket, ticket_stats
+from .experts import EXPERTS, expert_for
 from .logging_conf import log, trace_event
 from .prompts import (
     DRAFT_PROMPT,
@@ -84,9 +85,11 @@ def _extract_json(text: str) -> dict:
 # ------------------------------------------------------------------ 节点
 
 def classify_node(state: dict) -> dict:
-    """分类节点：判断工单类型、置信度、还缺什么信息。
+    """分诊节点（Supervisor）：判断工单类型、置信度、还缺什么信息，以及派给哪个专家。
 
     LLM 模式用 with_structured_output(ClassifyResult)，失败降级规则分类。
+    "分类"只回答"问题是什么"，"派单"才决定"谁来处理"——两者用映射表解耦，
+    以后新增分类但复用现有专家，只改 CATEGORY_TO_EXPERT，不动专家实现。
     """
     content = state["raw_text"]
     trace_event(state.get("ticket_id", ""), "classify", input=content[:80])
@@ -116,31 +119,50 @@ def classify_node(state: dict) -> dict:
 
     trace_event(state.get("ticket_id", ""), "classify_done",
                 category=result.category.value, confidence=result.confidence)
+    spec = expert_for(result.category.value)
+    trace_event(state.get("ticket_id", ""), "triage", expert=spec.key)
     return {
         "category": result.category.value,
         "confidence": result.confidence,
         "missing_info": result.missing_info,
-        "trace": state.get("trace", []) + [f"分类：{result.category.value}（{result.confidence}）"],
+        "assigned_expert": spec.key,
+        "expert_name": spec.name,
+        "trace": state.get("trace", []) + [
+            f"分诊：{result.category.value}（{result.confidence}）→ {spec.name}"],
     }
 
 
 def retrieve_node(state: dict) -> dict:
-    """检索节点：查知识库 + 查订单。这两个工具今天就是真实现。
+    """专家子图的检索节点：查知识库 + 查订单。
 
-    多查询融合：客户原文又长又口语，bigram 重合度会被无关内容稀释
-    （真实工单比评测短句啰嗦得多）；分类类别名是浓缩主题词，两路
-    合并取并集，兜底检索的召回稳定性显著提升。
+    多路融合（三路取并集）：
+    1. 客户原文——信息最全但最啰嗦，bigram 重合度会被无关内容稀释；
+    2. 分类类别名——浓缩主题词，抗啰嗦；
+    3. **专家领域主题词**——每个专家带自己的 kb_topics（如物流专家的
+       "赔付口径/超时未更新"），把该领域条款顶上来，减少跨领域串味。
+    这三路是"专家"和"通用 Agent"在检索层就拉开差距的地方。
     """
     tid = state.get("ticket_id", "")
     content = state["raw_text"]
 
     hits = search_kb(content)
+    seen = {h.source for h in hits}
+
     category = state.get("category", "")
     if category:
-        seen = {h.source for h in hits}
         for h in search_kb(category):
             if h.source not in seen:
                 hits.append(h)
+                seen.add(h.source)
+
+    spec = EXPERTS.get(state.get("assigned_expert", ""))
+    if spec and spec.kb_topics:
+        for topic in spec.kb_topics[:3]:      # 限 3 个主题，避免检索次数过多
+            for h in search_kb(topic, top_k=2):
+                if h.source not in seen:
+                    hits.append(h)
+                    seen.add(h.source)
+    hits.sort(key=lambda h: h.score, reverse=True)
     hits = hits[: settings.top_k]
     order_info = None
     oid = state.get("order_id") or (re.search(r"[Aa]\d{4}", content).group(0)
@@ -156,13 +178,15 @@ def retrieve_node(state: dict) -> dict:
         "trace": state.get("trace", []) + [
             f"检索：知识库 {len(hits)} 条，订单 {'命中' if order_info else '未查'}"],
     }
-
-
 def act_node(state: dict) -> dict:
-    """自主工具调用节点：让模型自己决定还要调什么工具。
+    """专家子图的工具节点：专家在自己的**授权工具集**内自主决定调什么工具。
 
     这是"Agent 而不是脚本"的关键证据 —— 调不调、调哪个、传什么参数，
     全部由模型根据工具说明书决定，代码只负责执行。
+
+    多 Agent 的关键差别在这里：绑定给模型的工具是**该岗位授权的子集**，
+    不是全量工具。账号专家绑不上订单查询，从源头杜绝越权读订单金额——
+    这是最小权限原则落到 Agent 上，比在 prompt 里写"请不要查订单"可靠得多。
 
     离线模式下本节点不动作，直接透传。
     """
@@ -170,7 +194,11 @@ def act_node(state: dict) -> dict:
         return {}
 
     tid = state.get("ticket_id", "")
-    llm = get_llm().bind_tools(ALL_TOOLS)
+    spec = EXPERTS.get(state.get("assigned_expert", ""))
+    allowed = set(spec.tools) if spec else {t.name for t in ALL_TOOLS}
+    tools = [t for t in ALL_TOOLS if t.name in allowed] or ALL_TOOLS
+
+    llm = get_llm().bind_tools(tools)
     # 必须告诉模型当前会话的客户号/订单号，否则它调工具时只能瞎猜参数
     # （实测把 C002 查成了 C001 的"普通客户"）。
     context_lines = [
@@ -197,7 +225,7 @@ def act_node(state: dict) -> dict:
     if not ai.tool_calls:
         return updates
 
-    by_name = {t.name: t for t in ALL_TOOLS}
+    by_name = {t.name: t for t in tools}   # 只认该岗位授权的工具
     tool_msgs = []
     # 关键：工具结果不能只进 messages。draft_node 不读 messages，
     # 所以把「工具名 + 参数 + 返回」结构化写进 tool_results，供草稿消费。
@@ -234,14 +262,18 @@ def act_node(state: dict) -> dict:
 
 
 def draft_node(state: dict) -> dict:
-    """生成回复草稿。
+    """专家子图的草稿节点：按该专家的岗位规范写回复。
 
     LLM 模式强制"只能依据检索片段和工具结果作答"，离线兜底用模板拼接。
+    审核打回时 review_issues 非空，注入 prompt 要求逐条修正——
+    这是多 Agent 回环真正生效的地方（否则"打回"只是个日志）。
     """
     tid = state.get("ticket_id", "")
     hits = [KbHit(**h) for h in state.get("kb_hits", [])]
     ctx = kb_context_for_prompt(hits)
     category = state.get("category", "")
+    spec = EXPERTS.get(state.get("assigned_expert", ""))
+    persona = spec.persona if spec else "你是电商客服一线，按知识库口径作答，不编造。"
 
     if settings.use_llm:
         try:
@@ -260,6 +292,7 @@ def draft_node(state: dict) -> dict:
                   or f["category"] == category][:2]
             fb_ctx = "\n".join(f"客户改后回复：{f['human_reply'][:120]}" for f in fb) \
                 or "（暂无同类人工修正参考）"
+            issues = state.get("review_issues", [])
             prompt = DRAFT_PROMPT.format(
                 category=category,
                 content=state["raw_text"],
@@ -269,6 +302,8 @@ def draft_node(state: dict) -> dict:
                 missing_info="、".join(state.get("missing_info", [])) or "无",
                 history_summary=state.get("history_summary", ""),
                 feedback_fewshot=fb_ctx,
+                expert_persona=persona,
+                review_issues="\n".join(f"- {i}" for i in issues) or "无（首版草稿）",
             )
             draft = llm.invoke(prompt).content.strip()
         except Exception as e:  # noqa: BLE001
@@ -277,9 +312,12 @@ def draft_node(state: dict) -> dict:
     else:
         draft = _template_draft(state, hits)
 
-    trace_event(tid, "draft", length=len(draft))
+    round_no = state.get("review_round", 0)
+    trace_event(tid, "draft", length=len(draft), round=round_no)
+    who = spec.name if spec else "坐席"
+    tag = f"{who}草稿" if round_no == 0 else f"{who}按打回意见重写（第{round_no}次）"
     return {"draft_reply": draft,
-            "trace": state.get("trace", []) + [f"草稿：{len(draft)} 字"]}
+            "trace": state.get("trace", []) + [f"{tag}：{len(draft)} 字"]}
 
 
 def _template_draft(state: dict, hits: list[KbHit]) -> str:
@@ -326,11 +364,16 @@ def _rule_selfcheck(state: dict) -> tuple[bool, list[str]]:
 
 
 def selfcheck_node(state: dict) -> dict:
-    """自检节点：决定这条草稿能不能直接发。
+    """审核 Agent（Critic）：独立于撰写者，判定草稿能否直接发。
+
+    多 Agent 的核心价值就在这里——**生成与审核是两个角色**：
+    写草稿的是领域专家（draft_node），它的目标是"答得好"；
+    审核的是本节点，它的目标是"找出不能发的理由"，两个目标天然对立，
+    所以审核不会自我批准。判不合格时把 issues 写进 review_issues，
+    由路由决定是"打回专家重写"还是"转人工"。
 
     LLM-as-judge：把草稿 + 知识库片段 + 工具结果一起交给模型，判断
     是否答非所问、是否编造了知识库里没有的数字/时效/承诺（事实一致性）。
-    这比规则版更能抓幻觉——规则只会数"命中几条"，看不出草稿内容对不对。
     LLM 不可用时自动降级到规则版，链路不断。
     """
     tid = state.get("ticket_id", "")
@@ -356,7 +399,7 @@ def selfcheck_node(state: dict) -> dict:
                 SelfCheckResult
             ).invoke(prompt)
             issues = verdict.issues
-            # LLM 质检 fail 即转人工；同时保留规则版的硬指标（置信度/无命中）
+            # LLM 质检 fail 即判不合格；同时保留规则版的硬指标（置信度/无命中）
             rule_need, rule_issues = _rule_selfcheck(state)
             need_human = (not verdict.passed) or rule_need
             issues = issues or rule_issues
@@ -367,11 +410,25 @@ def selfcheck_node(state: dict) -> dict:
     else:
         need_human, issues = _rule_selfcheck(state)
 
-    trace_event(tid, "selfcheck", method=method, issues=issues, need_human=need_human)
+    # 审核轮次与结论留档：前端可看到"第几轮、为什么打回、重写后是否通过"，
+    # 这是多 Agent 协作可观测的最小单元。
+    round_no = state.get("review_round", 0) + 1
+    history = list(state.get("review_history", []))
+    history.append({
+        "round": round_no,
+        "passed": not need_human,
+        "issues": list(issues),
+        "method": method,
+    })
+    trace_event(tid, "review", round=round_no, method=method,
+                issues=issues, need_human=need_human)
+    verdict_txt = "通过" if not need_human else ("打回（" + "；".join(issues) + "）")
     return {
         "need_human": need_human,
-        "trace": state.get("trace", []) + [
-            f"自检[{method}]：{'转人工（' + '；'.join(issues) + '）' if need_human else '通过'}"],
+        "review_issues": list(issues) if need_human else [],
+        "review_round": round_no,
+        "review_history": history,
+        "trace": state.get("trace", []) + [f"审核[{method}]第{round_no}轮：{verdict_txt}"],
     }
 
 

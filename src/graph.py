@@ -1,15 +1,21 @@
-"""LangGraph 图组装：把节点连成一张有分支、可回环、能中断的流程图。
+"""LangGraph 图组装：多 Agent 编排（分诊 → 专家子图 → 审核 → 打回/转人工）。
 
 为什么用图而不是一串 if-else：
 1. 分支和回环是"Agent 自主决策"的骨架，写成图，"下一步去哪"是一等公民；
 2. 图可以被可视化、被单测、被逐个节点替换，脚本不行；
 3. checkpointer 直接给你多轮记忆和断点续跑，自己写要造一堆状态管理代码。
 
+多 Agent 结构（角色分离，不是拆着玩）：
+- **triage**（Supervisor）  ：只派单，不执行。判断"这是什么问题、该谁处理"
+- **expert_\\***（专家子图） ：每个领域独立的子图，工具权限、岗位规范、知识域各不相同
+- **review**（Critic）       ：独立审核，判不合格能**打回专家重写**（有回环、有收敛条件）
+
 关键概念对照（面试常问，务必能讲）：
 - State      ：全图唯一的数据载体，节点只读写自己关心的字段
 - Node       ：一个函数，入 state，返回要更新的字段
 - Edge       ：固定跳转
 - 条件边      ：由一个函数返回"下一步去哪"，这就是"模型决定下一步"的落点
+- 子图        ：可独立编译的专家单元，父子图共享同一份 State
 - Checkpointer：把每次节点执行后的 state 存下来，支持多轮与恢复
 """
 from __future__ import annotations
@@ -21,14 +27,12 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
 from .config import settings
+from .experts import EXPERTS, build_specialist
 from .logging_conf import log
 from .nodes import (
-    act_node,
-    classify_node,
     clarify_node,
-    draft_node,
+    classify_node,
     escalate_node,
-    retrieve_node,
     selfcheck_node,
 )
 from .pii import mask_pii
@@ -40,15 +44,41 @@ _MAX_HISTORY = 12  # 只带最近 12 轮，避免 prompt 越滚越长
 
 # ------------------------------------------------------------------ 路由
 
-def route_after_selfcheck(state: dict) -> str:
-    """自检之后的去向。这是整个项目最核心的一个决策点。
+def route_after_triage(state: dict) -> str:
+    """分诊之后的去向：把工单派给对应领域的专家子图。
 
-    - 置信度不足 / 知识库没覆盖 → 转人工（宁可不答，也不要编）
-    - 信息缺失但方向清楚 → 追问客户
-    - 都过关 → 结束，草稿可直接发
+    Supervisor 的职责只有一件事——派单。它不写回复、不查工具，
+    派完就退出。这是"编排"和"执行"分离的最小形态。
     """
+    key = state.get("assigned_expert") or "general"
+    return f"expert_{key}"
+
+
+def route_after_review(state: dict) -> str:
+    """审核之后的去向。这是整个多 Agent 结构最核心的决策点（有回环）。
+
+    四种走向，顺序有意义：
+    1. 不合格且**可修**（知识库有命中、置信度过线）→ 打回专家重写（回环）；
+    2. 不合格且不可修（无命中/置信度低）→ 转人工（重写也救不回来，别白烧额度）；
+    3. 合格但缺信息 → 追问客户；
+    4. 合格且信息齐 → 结束，草稿可直发。
+
+    "可修/不可修"的划分是防死循环的关键：只有审核挑出的**内容问题**
+    才值得重写；知识库根本没覆盖的问题，重写 10 次也是编的。
+    """
+    spec = EXPERTS.get(state.get("assigned_expert") or "general")
+
     if state.get("need_human"):
+        fixable = bool(state.get("kb_hits")) and \
+            state.get("confidence", 0.0) >= settings.confidence_threshold
+        can_retry = state.get("review_round", 0) <= settings.max_review_round
+        if fixable and can_retry:
+            log("info", "审核打回，交回专家重写",
+                expert=spec.key if spec else "general",
+                round=state.get("review_round"), issues=state.get("review_issues"))
+            return f"expert_{spec.key if spec else 'general'}"
         return "escalate"
+
     if state.get("missing_info") and state.get("retry_count", 0) < settings.max_retry:
         return "clarify"
     return END
@@ -57,26 +87,42 @@ def route_after_selfcheck(state: dict) -> str:
 # ------------------------------------------------------------------ 组装
 
 def build_graph():
+    """组装多 Agent 图：分诊 → 专家子图 → 审核 → (重写|追问|转人工|结束)。
+
+    与单 Agent 版本的差别不是"多了几个节点"，而是多了三样东西：
+    1. **编排层**（triage）：只决定派给谁，不参与执行；
+    2. **角色隔离**（每个 expert_* 是独立子图，各有工具权限与岗位规范）；
+    3. **回环**（review → expert_*）：审核能打回重写，且有收敛条件
+       （max_review_round）防止无限循环。
+    """
     g = StateGraph(TicketState)
 
-    g.add_node("classify", classify_node)
-    g.add_node("retrieve", retrieve_node)
-    g.add_node("act", act_node)
-    g.add_node("draft", draft_node)
-    g.add_node("selfcheck", selfcheck_node)
+    # 编排层
+    g.add_node("triage", classify_node)
+
+    # 专家层：每个专家是独立编译的子图，父子图共享同一份 TicketState
+    for spec in EXPERTS.values():
+        g.add_node(f"expert_{spec.key}", build_specialist(spec))
+
+    # 审核层 + 终态
+    g.add_node("review", selfcheck_node)
     g.add_node("escalate", escalate_node)
     g.add_node("clarify", clarify_node)
 
-    g.add_edge(START, "classify")
-    g.add_edge("classify", "retrieve")
-    g.add_edge("retrieve", "act")
-    g.add_edge("act", "draft")
-    g.add_edge("draft", "selfcheck")
+    g.add_edge(START, "triage")
     g.add_conditional_edges(
-        "selfcheck",
-        route_after_selfcheck,
-        {"escalate": "escalate", "clarify": "clarify", END: END},
+        "triage",
+        route_after_triage,
+        {f"expert_{s.key}": f"expert_{s.key}" for s in EXPERTS.values()},
     )
+
+    for spec in EXPERTS.values():
+        g.add_edge(f"expert_{spec.key}", "review")
+
+    review_targets = {f"expert_{s.key}": f"expert_{s.key}" for s in EXPERTS.values()}
+    review_targets.update({"escalate": "escalate", "clarify": "clarify", END: END})
+    g.add_conditional_edges("review", route_after_review, review_targets)
+
     g.add_edge("escalate", END)
     g.add_edge("clarify", END)
 
@@ -178,6 +224,8 @@ def run_ticket(
         "customer_id": customer_id or "",
         "order_id": order_id or "",
         "retry_count": 0,
+        "review_round": 0,
+        "review_history": [],
         "trace": [],
         "conversation": convo,
         "history_summary": summary,
@@ -213,6 +261,9 @@ def run_ticket(
         order_info=result.get("order_info"),
         customer_info=customer_info,
         missing_info=result.get("missing_info", []),
+        assigned_expert=result.get("assigned_expert", ""),
+        expert_name=result.get("expert_name", ""),
+        review_history=result.get("review_history", []),
         conversation=[ConversationTurn(**t) for t in full_convo],
         trace=result.get("trace", []),
     )
@@ -238,8 +289,11 @@ def main() -> None:
         out = run_ticket(tid, content, cid, oid)
         print("=" * 60)
         print(f"工单 {tid}：{content}")
-        print(f"  分类     ：{out.category}（置信度 {out.confidence}）")
+        print(f"  分诊     ：{out.category} → {out.expert_name}")
+        print(f"  置信度   ：{out.confidence}")
         print(f"  知识库   ：{len(out.kb_hits)} 条命中")
+        print(f"  审核     ：{'打回 ' if out.need_human else '通过 '}"
+              f"{len(out.review_history)} 轮")
         print(f"  转人工   ：{'是 → ' + out.handoff.reason if out.need_human else '否'}")
         print(f"  草稿     ：{out.draft_reply[:120]}")
         print(f"  轨迹     ：{' → '.join(out.trace)}")

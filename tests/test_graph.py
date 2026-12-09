@@ -28,7 +28,8 @@ def test_vague_ticket_escalates():
 def test_trace_is_recorded():
     out = run_ticket("T-903", "退款多久到账")
     assert len(out.trace) >= 3, "轨迹用于演示和排障，不能是空的"
-    assert any("分类" in t for t in out.trace)
+    assert any("分诊" in t for t in out.trace), "轨迹首步是分诊（派给哪个专家）"
+    assert any("审核" in t for t in out.trace), "轨迹应包含审核结论"
 
 
 def test_missing_info_triggers_clarify():

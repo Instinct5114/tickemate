@@ -25,6 +25,8 @@ def test_draft_prompt_contains_tool_results():
         missing_info="无",
         history_summary="",
         feedback_fewshot="（暂无同类人工修正参考）",
+        expert_persona="你是账号安全处置专家。",
+        review_issues="无（首版草稿）",
     )
     assert "工具查询结果" in rendered
     assert "金牌会员" in rendered

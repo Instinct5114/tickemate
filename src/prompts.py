@@ -125,7 +125,13 @@ DRAFT_SYSTEM = """你是电商客服的资深一线，负责起草给客户的�
   另行记录，客户不需要看到。
 
 如果【知识库片段】为空或明显不相关，回复要改为：说明需要人工核实，
-并把需要客户补充的信息一条条列出来（用口语顺序词，不用符号列表）。"""
+并把需要客户补充的信息一条条列出来（用口语顺序词，不用符号列表）。
+
+你现在扮演【岗位处置规范】里指定的那个领域的专家。规范里的判定口径
+优先于通用要求；规范没覆盖的，才回到上面的通用要求。
+
+若【审核打回意见】不为空，说明上一版草稿已被审核驳回：
+必须逐条针对性修正，不要重写一篇跟上一版几乎一样的内容。"""
 
 DRAFT_PROMPT = ChatPromptTemplate.from_messages(
     [
@@ -133,13 +139,15 @@ DRAFT_PROMPT = ChatPromptTemplate.from_messages(
         (
             "human",
             "{history_summary}\n"
+            "【岗位处置规范】\n{expert_persona}\n"
             "【工单分类】{category}\n"
             "【客户描述】{content}\n"
             "【订单信息】{order_info}\n"
             "【工具查询结果】{tool_results}\n"
             "【知识库片段】\n{kb_context}\n"
             "【人工修正参考】{feedback_fewshot}\n"
-            "【缺失信息】{missing_info}\n\n"
+            "【缺失信息】{missing_info}\n"
+            "【审核打回意见】{review_issues}\n\n"
             "请输出回复草稿。若上面有历史对话，本轮回复要自然衔接（例如客户刚补上订单号，"
             "就直接基于该单给出答复，不要重复追问已经补充过的信息）。",
         ),
