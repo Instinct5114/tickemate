@@ -8,3 +8,6 @@ pydantic>=2.7
 fastapi>=0.110
 uvicorn[standard]>=0.27
 requests>=2.31
+# 向量检索（混合检索的向量那一路）用 numpy 做余弦相似度。
+# 不引向量数据库：几十个片段的矩阵乘法是微秒级，HNSW 收益为零。
+numpy>=1.24
