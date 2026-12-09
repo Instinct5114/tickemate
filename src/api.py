@@ -92,8 +92,9 @@ def process_ticket(payload: TicketIn, _=Depends(guard)) -> TicketOut:
 
 
 @app.get("/tickets/stats")
-def stats() -> dict:
-    return ticket_stats()
+def stats(days: Optional[int] = None) -> dict:
+    """工单分类分布。days 省略为全量，传 N 统计最近 N 天。"""
+    return ticket_stats(days)
 
 
 @app.post("/feedback")

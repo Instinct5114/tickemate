@@ -64,13 +64,14 @@ def get_customer_profile(customer_id: str) -> str:
 
 @tool
 def get_ticket_stats(days: int = 7) -> str:
-    """统计工单的分类分布，用于回答"最近哪类问题最多"这类聚合问题。
+    """统计最近 N 天工单的分类分布，用于回答"最近哪类问题最多"这类聚合问题。
 
     什么时候用：用户问的是整体趋势或分布，而不是某一个具体工单时。
-    参数：days 默认 7（当前数据集为全量统计，days 仅作语义占位）。
-    返回：JSON 对象，含 total（总数）与 by_category（各分类数量）。
+    参数：days 为统计窗口天数，默认 7；传 0 或负数表示全量。
+    返回：JSON 对象，含 total（总数）、days（窗口）与 by_category（各分类数量）。
     """
-    return json.dumps(ticket_stats(), ensure_ascii=False)
+    window = days if days and days > 0 else None
+    return json.dumps(ticket_stats(window), ensure_ascii=False)
 
 
 def escalate_to_human(ticket_id: str, reason: str,

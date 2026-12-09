@@ -179,6 +179,22 @@ SEED_TICKETS = [
 
 # ------------------------------------------------------------------ 连接
 
+def _seed_date(ticket_id: str) -> str:
+    """给种子工单一个确定的、分布在近 30 天的创建时间。
+
+    用 id 里的数字做确定性映射（不用随机），这样每次重建库结果一致，
+    评测可复现；days 过滤也才有真实意义（7 天 / 30 天 / 全量结果不同）。
+    """
+    import re
+    from datetime import datetime, timedelta, timezone
+
+    m = re.search(r"(\d+)", ticket_id)
+    n = int(m.group(1)) if m else 0
+    days_ago = n % 45                      # 0~44 天前，跨 45 天便于分档验证
+    base = datetime.now(timezone.utc) - timedelta(days=days_ago)
+    return base.strftime("%Y-%m-%d %H:%M:%S")
+
+
 def _ensure_dir(path: str) -> None:
     d = os.path.dirname(os.path.abspath(path))
     if d:
@@ -187,10 +203,18 @@ def _ensure_dir(path: str) -> None:
 
 @contextmanager
 def get_conn() -> Iterator[sqlite3.Connection]:
-    """连接上下文：用完自动关闭，出错自动回滚。"""
+    """连接上下文：用完自动关闭，出错自动回滚。
+
+    并发加固：
+    - WAL 模式：读写不互斥，坐席查询和反馈写入可并行；
+    - busy_timeout：写锁竞争时等待而非立即报 "database is locked"。
+    这是单机演示的上限；多实例生产仍需换 PostgreSQL（接口已抽象在 db 层）。
+    """
     _ensure_dir(settings.sqlite_path)
-    conn = sqlite3.connect(settings.sqlite_path)
+    conn = sqlite3.connect(settings.sqlite_path, timeout=10)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=5000")
     try:
         yield conn
         conn.commit()
@@ -216,9 +240,18 @@ def init_db(reset: bool = False) -> None:
         cur.executemany("INSERT OR IGNORE INTO customers VALUES (?,?,?,?)", SEED_CUSTOMERS)
         cur.executemany("INSERT OR IGNORE INTO orders VALUES (?,?,?,?,?,?,?)", SEED_ORDERS)
         cur.executemany(
-            "INSERT OR IGNORE INTO tickets(ticket_id, category, content) VALUES (?,?,?)",
-            SEED_TICKETS,
+            "INSERT OR IGNORE INTO tickets(ticket_id, category, content, created_at) VALUES (?,?,?,?)",
+            [(tid, cat, content, _seed_date(tid)) for tid, cat, content in SEED_TICKETS],
         )
+        # 回填：按种子 id 精确匹配，把历史库里挤在同一天的种子工单
+        # 重新分布到近 30 天，让 days 过滤真实可验证。
+        # 只动 SEED_TICKETS 里的 id（确定性集合），不碰用户真实提交的工单；
+        # _seed_date 是确定性的，重复执行幂等。
+        for tid, _cat, _content in SEED_TICKETS:
+            cur.execute(
+                "UPDATE tickets SET created_at=? WHERE ticket_id=?",
+                (_seed_date(tid), tid),
+            )
 
 
 # ------------------------------------------------------------------ 查询接口
@@ -239,13 +272,30 @@ def query_customer(customer_id: str) -> Optional[dict]:
     return dict(row) if row else None
 
 
-def ticket_stats() -> dict:
+def ticket_stats(days: int | None = None) -> dict:
+    """统计工单分类分布。
+
+    days=None 表示全量；传 N 则只统计最近 N 天（按 created_at）。
+    种子数据的 created_at 分布在近 30 天，所以 days=7 与 days=30 结果不同，
+    过滤是真实生效的，不是语义占位。
+    """
     with get_conn() as conn:
-        rows = conn.execute(
-            "SELECT category, COUNT(*) AS n FROM tickets GROUP BY category ORDER BY n DESC"
-        ).fetchall()
+        if days is None:
+            rows = conn.execute(
+                "SELECT category, COUNT(*) AS n FROM tickets GROUP BY category ORDER BY n DESC"
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT category, COUNT(*) AS n FROM tickets"
+                " WHERE created_at >= datetime('now', ?) GROUP BY category ORDER BY n DESC",
+                (f"-{int(days)} days",),
+            ).fetchall()
     total = sum(r["n"] for r in rows)
-    return {"total": total, "by_category": {r["category"]: r["n"] for r in rows}}
+    return {
+        "total": total,
+        "days": days,
+        "by_category": {r["category"]: r["n"] for r in rows},
+    }
 
 
 def save_ticket(ticket_id: str, content: str, category: str = "",

@@ -29,10 +29,14 @@ def test_order_status_bad_input_does_not_raise():
     assert isinstance(out, str)
 
 
-def test_ticket_stats_shape():
-    out = json.loads(get_ticket_stats.invoke({"days": 7}))
-    assert out["total"] >= 20
-    assert "物流异常" in out["by_category"]
+def test_ticket_stats_shape_and_days_filter():
+    full = json.loads(get_ticket_stats.invoke({"days": 0}))   # 0 = 全量
+    week = json.loads(get_ticket_stats.invoke({"days": 7}))
+    assert full["total"] >= 20
+    assert "物流异常" in full["by_category"]
+    assert week["days"] == 7
+    assert week["total"] <= full["total"], "7 天窗口是全量的子集"
+    assert week["total"] > 0, "近 7 天应有种子工单"
 
 
 def test_kb_search_returns_relevant_chunk():
