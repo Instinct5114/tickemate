@@ -243,7 +243,8 @@ make test          # 或 python -m pytest -q
 
 ```bash
 python eval/run_eval.py         # 主评测：分类/检索命中/转人工，26 条
-python eval/retrieval_eval.py   # 检索质量：独立标注 20 条，recall@3=100% / MRR=0.95
+python eval/retrieval_eval.py        # 检索质量：20 条独立标注，recall@3=100% / MRR=0.975
+python eval/retrieval_eval.py -v     # 逐条打印"问了什么 → 命中什么 → 对不对"（验收时用）
 python eval/feedback_eval.py    # 反馈闭环 A/B（真实效果需 USE_LLM=1）
 ```
 

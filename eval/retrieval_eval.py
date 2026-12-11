@@ -31,6 +31,10 @@ def load_cases() -> list[dict]:
 
 
 def main() -> int:
+    # --verbose / -v：逐条打印"问了什么 → 命中什么 → 对不对"
+    # 默认只打汇总，因为 20 条全展开会刷屏；但答辩/验收时逐条看才有说服力。
+    verbose = any(a in ("-v", "--verbose") for a in sys.argv[1:])
+
     cases = load_cases()
     k = 3
     rec_hits = mrr_sum = prec_sum = 0
@@ -51,6 +55,15 @@ def main() -> int:
             prec_sum += 1.0 / k  # 单相关文档，命中即 1/k
         else:
             failures.append(f"#{c['id']:<2} {c['query'][:26]:<28} 期望[{want}] 实际{sources[:2]}")
+
+        if verbose:
+            flag = f"✓ 第 {rank} 名命中" if rank else "✗ 未命中"
+            print(f"\n#{c['id']:<2} {flag}")
+            print(f"   问：{c['query']}")
+            print(f"   期望：{want}")
+            for i, (h, s) in enumerate(zip(hits, sources), 1):
+                mark = "★" if want in s else " "
+                print(f"   {mark} {i}. {h.score:.3f}  {s}")
 
     n = len(cases)
     print(f"recall@{k}   ：{rec_hits}/{n} = {rec_hits / n * 100:.1f}%")
