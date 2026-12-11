@@ -150,8 +150,9 @@ def cache_path(fingerprint: str) -> str:
 def save_vectors(fingerprint: str, sources: list[str], vectors, meta: dict) -> str:
     """把知识库向量落盘。
 
-    为什么要落盘：37 个片段 × 1024 维不多，但**每次进程启动都重新调一次
-    API** 既慢又花钱。缓存到本地后，冷启动只需一次调用，之后直接读文件。
+    为什么要落盘：38 个片段 × 1024 维不多，但每次进程启动都重新调一次
+    API 既慢又花钱（每批 10 条、共 4 次请求）。缓存到本地后冷启动零调用，
+    之后直接读文件；只有知识库内容变了（指纹变化）才重建。
     """
     import numpy as np
 
