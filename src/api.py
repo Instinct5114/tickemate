@@ -20,8 +20,10 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from . import __version__
 from .cache import DRAFT_CACHE
 from .config import settings
-from .db import (feedback_stats, init_db, mark_adopted, save_feedback,
-                 ticket_stats)
+from .db import (add_hard_case, feedback_stats, feedback_stats_by_version,
+                 get_decision, hard_case_stats, init_db, list_hard_cases,
+                 mark_adopted, resolve_hard_case, save_feedback,
+                 save_feedback_with_context, ticket_stats)
 from .graph import run_ticket
 from .logging_conf import fallback_counts, read_trace, setup_logging
 from .metrics import inc as metric_inc, render as render_metrics
@@ -168,11 +170,19 @@ def stats(days: Optional[int] = None) -> dict:
 @app.post("/feedback")
 def feedback(ticket_id: str, ai_draft: str, human_reply: str,
              category: Optional[str] = None, adopted: bool = True,
+             decision_id: Optional[int] = None, query: Optional[str] = None,
              _=Depends(guard)) -> dict:
     """人工改完草稿后回写，作为后续 few-shot 的素材来源。
 
     adopted=False 可标记脏反馈，这类不会被用于 few-shot。
+    传 decision_id（来自工单响应的 decision_id）可关联当时的决策快照，
+    从而按版本归因效果；不传则走兼容路径，行为与旧版一致。
+    大幅改写/弃用/转人工的反馈会自动沉淀进难例池。
     """
+    if decision_id is not None:
+        return {"ok": True, **save_feedback_with_context(
+            ticket_id, ai_draft, human_reply, category or "", adopted,
+            decision_id, query or "")}
     fid = save_feedback(ticket_id, ai_draft, human_reply, category or "", adopted)
     return {"ok": True, "feedback_id": fid}
 
@@ -190,6 +200,45 @@ def set_feedback_adopted(feedback_id: int, adopted: bool, _=Depends(guard)) -> d
 def feedback_overview() -> dict:
     """反馈闭环看板：总量/采纳率/分类分布。"""
     return feedback_stats()
+
+
+@app.get("/feedback/stats/by-version")
+def feedback_by_version() -> dict:
+    """按构建版本归因：采纳率/改写幅度/转人工率。回答"这次改动有没有变好"。"""
+    return feedback_stats_by_version()
+
+
+@app.get("/decisions/{decision_id}")
+def decision_detail(decision_id: int) -> dict:
+    """回看某条决策快照：当时查询/分类/置信度/检索命中/模型版本。"""
+    d = get_decision(decision_id)
+    if not d:
+        raise HTTPException(status_code=404, detail="决策快照不存在")
+    return d
+
+
+@app.get("/hard-cases")
+def hard_cases(include_resolved: bool = False, limit: int = 200) -> dict:
+    """难例池：线上真实 query 中 Agent 没做好的样本，按 reason 分类。"""
+    return {"stats": hard_case_stats(), "cases": list_hard_cases(include_resolved, limit)}
+
+
+@app.post("/hard-cases")
+def add_hard_case_api(query: str, source: str = "", category: str = "",
+                      reason: str = "manual", _=Depends(guard)) -> dict:
+    """手动往难例池加一条（对抗难例/人工标注）。"""
+    cid = add_hard_case(query, source, category, reason)
+    return {"ok": True, "case_id": cid}
+
+
+@app.patch("/hard-cases/{case_id}/resolve")
+def resolve_hard_case_api(case_id: int, resolved: bool = True,
+                          _=Depends(guard)) -> dict:
+    """标记难例已修复（回归通过后），用于观察 open→resolved 趋势。"""
+    ok = resolve_hard_case(case_id, resolved)
+    if not ok:
+        raise HTTPException(status_code=404, detail="难例不存在")
+    return {"ok": True, "case_id": case_id, "resolved": resolved}
 
 
 @app.get("/trace/{ticket_id}")

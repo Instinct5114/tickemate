@@ -103,6 +103,9 @@ class TicketOut(BaseModel):
         default_factory=list, description="含本轮在内的完整对话历史，供前端持久化多轮"
     )
     trace: list[str] = Field(default_factory=list, description="节点轨迹，调试与演示用")
+    decision_id: int = Field(
+        default=0, description="本轮决策快照 ID，提交 /feedback 时回传可关联版本与检索上下文"
+    )
 
 
 class HealthOut(BaseModel):

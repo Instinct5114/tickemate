@@ -54,6 +54,45 @@ CREATE TABLE IF NOT EXISTS feedback (
     adopted      INTEGER DEFAULT 1,   -- 1=采纳为 few-shot；0=已丢弃(脏反馈不污染)
     created_at   TEXT DEFAULT CURRENT_TIMESTAMP
 );
+
+-- 决策快照：每次 run_ticket 落一条完整的"当时发生了什么"。
+-- 这是评测闭环的地基：没有它，反馈只有 ai_draft/human_reply，
+-- 无法回答"这个 query 当时检索命中了什么、置信度多少、是哪个模型版本做的"。
+CREATE TABLE IF NOT EXISTS decisions (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_id     TEXT,
+    query         TEXT,               -- 脱敏后的客户原始描述
+    category      TEXT,
+    confidence    REAL,
+    assigned_expert TEXT,
+    kb_sources    TEXT,               -- JSON 数组：命中的知识库 source
+    draft_reply   TEXT,
+    need_human    INTEGER DEFAULT 0,
+    handoff_reason TEXT,
+    model         TEXT,               -- 生成模型名（deepseek-chat / offline）
+    git_sha       TEXT,               -- 决策发生在哪个构建版本
+    prompt_version TEXT,              -- 当时用的 prompt 版本（第⑨项会写真实值）
+    created_at    TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_decisions_query ON decisions(query);
+CREATE INDEX IF NOT EXISTS idx_decisions_sha ON decisions(git_sha);
+CREATE INDEX IF NOT EXISTS idx_decisions_time ON decisions(created_at);
+
+-- 难例池：线上真实 query 中"Agent 没做好"的样本自动沉淀到这里。
+-- 触发条件：人工大幅改写 / 标记弃用 / 转人工 / 低置信度。
+-- 这些才是真正值得回归的样本——比自己出题自己答的静态集有价值得多。
+CREATE TABLE IF NOT EXISTS hard_cases (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    query         TEXT NOT NULL,
+    source        TEXT,               -- 期望命中的知识库 source（从决策的命中推断或人工标注）
+    category      TEXT,
+    reason        TEXT,               -- 为什么进池：rewritten/discarded/escalated/low_confidence
+    ticket_id     TEXT,
+    decision_id   INTEGER,
+    resolved      INTEGER DEFAULT 0,  -- 1=已修复（用于观察趋势）
+    created_at    TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_hard_cases_resolved ON hard_cases(resolved);
 """
 
 SEED_CUSTOMERS = [
@@ -230,13 +269,19 @@ def init_db(reset: bool = False) -> None:
     with get_conn() as conn:
         cur = conn.cursor()
         if reset:
-            for t in ("feedback", "tickets", "customers", "orders"):
+            for t in ("hard_cases", "decisions", "feedback", "tickets", "customers", "orders"):
                 cur.execute(f"DROP TABLE IF EXISTS {t}")
         cur.executescript(SCHEMA)
-        # 轻量迁移：旧库可能没有 adopted 列，补上（幂等）
-        cols = {r["name"] for r in cur.execute("PRAGMA table_info(feedback)").fetchall()}
-        if "adopted" not in cols:
-            cur.execute("ALTER TABLE feedback ADD COLUMN adopted INTEGER DEFAULT 1")
+        # 轻量迁移：旧库可能没有下列列，补上（幂等）
+        fb_cols = {r["name"] for r in cur.execute("PRAGMA table_info(feedback)").fetchall()}
+        for col, ddl in (
+            ("adopted", "ALTER TABLE feedback ADD COLUMN adopted INTEGER DEFAULT 1"),
+            ("decision_id", "ALTER TABLE feedback ADD COLUMN decision_id INTEGER"),
+            ("query", "ALTER TABLE feedback ADD COLUMN query TEXT"),
+            ("edit_ratio", "ALTER TABLE feedback ADD COLUMN edit_ratio REAL DEFAULT 0"),
+        ):
+            if col not in fb_cols:
+                cur.execute(ddl)
         cur.executemany("INSERT OR IGNORE INTO customers VALUES (?,?,?,?)", SEED_CUSTOMERS)
         cur.executemany("INSERT OR IGNORE INTO orders VALUES (?,?,?,?,?,?,?)", SEED_ORDERS)
         cur.executemany(
@@ -362,3 +407,206 @@ def feedback_stats() -> dict:
         "adopt_rate": round(adopted / total, 3) if total else 0.0,
         "by_category": {r["category"]: r["n"] for r in rows},
     }
+
+
+# ------------------------------------------------------------------ 评测闭环（决策快照 / 难例池 / 归因）
+
+import json as _json
+
+
+def save_decision(
+    ticket_id: str,
+    query: str,
+    category: str = "",
+    confidence: float = 0.0,
+    assigned_expert: str = "",
+    kb_sources: list[str] | None = None,
+    draft_reply: str = "",
+    need_human: bool = False,
+    handoff_reason: str = "",
+    model: str = "",
+    git_sha: str = "",
+    prompt_version: str = "",
+) -> int:
+    """落一条决策快照。失败绝不影响主流程——这是可观测性，不是业务。"""
+    try:
+        with get_conn() as conn:
+            cur = conn.execute(
+                "INSERT INTO decisions(ticket_id, query, category, confidence,"
+                " assigned_expert, kb_sources, draft_reply, need_human, handoff_reason,"
+                " model, git_sha, prompt_version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (ticket_id, query, category, confidence, assigned_expert,
+                 _json.dumps(kb_sources or [], ensure_ascii=False), draft_reply,
+                 int(need_human), handoff_reason, model, git_sha, prompt_version),
+            )
+            return int(cur.lastrowid or 0)
+    except Exception:  # noqa: BLE001 - 快照写入失败不该让工单处理失败
+        return 0
+
+
+def get_decision(decision_id: int) -> dict | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM decisions WHERE id=?", (decision_id,)).fetchone()
+    if not row:
+        return None
+    d = dict(row)
+    d["kb_sources"] = _json.loads(d.get("kb_sources") or "[]")
+    return d
+
+
+def _edit_ratio(ai_draft: str, human_reply: str) -> float:
+    """草稿被改写的幅度：1 - 字符序列相似度。0=原样采纳，1=完全重写。"""
+    from difflib import SequenceMatcher
+    a, b = (ai_draft or "").strip(), (human_reply or "").strip()
+    if not a and not b:
+        return 0.0
+    if not a or not b:
+        return 1.0
+    return round(1.0 - SequenceMatcher(None, a, b).ratio(), 3)
+
+
+def save_feedback_with_context(
+    ticket_id: str,
+    ai_draft: str,
+    human_reply: str,
+    category: str = "",
+    adopted: bool = True,
+    decision_id: int | None = None,
+    query: str = "",
+) -> dict:
+    """带决策上下文的反馈写入，并**自动沉淀难例**。
+
+    难例触发规则（任一命中即入池）：
+    - 人工大幅改写（edit_ratio >= 0.35）：说明 AI 草稿离可用还差得远；
+    - 标记弃用（adopted=False）：脏反馈，但同样是"这单没做好"的信号；
+    - 关联决策里 need_human=True：Agent 自己放弃了；
+    - 关联决策里 confidence 低于阈值：分类就没把握。
+
+    返回写入结果与是否沉淀了难例。
+    """
+    ratio = _edit_ratio(ai_draft, human_reply)
+    with get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO feedback(ticket_id, ai_draft, human_reply, category, adopted,"
+            " decision_id, query, edit_ratio) VALUES (?,?,?,?,?,?,?,?)",
+            (ticket_id, ai_draft, human_reply, category, int(adopted),
+             decision_id, query, ratio),
+        )
+        fid = int(cur.lastrowid or 0)
+
+    reasons: list[str] = []
+    if ratio >= 0.35:
+        reasons.append("rewritten")
+    if not adopted:
+        reasons.append("discarded")
+    source = ""
+    decision_conf = 1.0
+    if decision_id:
+        d = get_decision(decision_id)
+        if d:
+            if d.get("need_human"):
+                reasons.append("escalated")
+            decision_conf = d.get("confidence", 1.0) or 1.0
+            if decision_conf < 0.6:
+                reasons.append("low_confidence")
+            srcs = d.get("kb_sources") or []
+            source = srcs[0] if srcs else ""
+
+    hard_case_id = 0
+    if reasons:
+        hard_case_id = add_hard_case(
+            query=query or (ai_draft[:120] if ai_draft else ticket_id),
+            source=source, category=category, reason="+".join(dict.fromkeys(reasons)),
+            ticket_id=ticket_id, decision_id=decision_id or 0,
+        )
+    return {
+        "feedback_id": fid,
+        "edit_ratio": ratio,
+        "hard_case_id": hard_case_id,
+        "hard_case_reasons": reasons,
+    }
+
+
+def add_hard_case(query: str, source: str = "", category: str = "", reason: str = "",
+                  ticket_id: str = "", decision_id: int = 0) -> int:
+    """往难例池加一条。去重：同 query + 同 reason 不重复入池。"""
+    with get_conn() as conn:
+        exists = conn.execute(
+            "SELECT id FROM hard_cases WHERE query=? AND reason=? AND resolved=0",
+            (query, reason),
+        ).fetchone()
+        if exists:
+            return int(exists["id"])
+        cur = conn.execute(
+            "INSERT INTO hard_cases(query, source, category, reason, ticket_id, decision_id)"
+            " VALUES (?,?,?,?,?,?)",
+            (query, source, category, reason, ticket_id, decision_id),
+        )
+        return int(cur.lastrowid or 0)
+
+
+def list_hard_cases(include_resolved: bool = False, limit: int = 200) -> list[dict]:
+    with get_conn() as conn:
+        where = "" if include_resolved else "WHERE resolved=0"
+        rows = conn.execute(
+            f"SELECT * FROM hard_cases {where} ORDER BY id DESC LIMIT ?", (limit,)
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def resolve_hard_case(case_id: int, resolved: bool = True) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute("UPDATE hard_cases SET resolved=? WHERE id=?",
+                           (int(resolved), case_id))
+        return cur.rowcount > 0
+
+
+def hard_case_stats() -> dict:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT reason, resolved, COUNT(*) AS n FROM hard_cases GROUP BY reason, resolved"
+        ).fetchall()
+    total = sum(r["n"] for r in rows)
+    open_n = sum(r["n"] for r in rows if not r["resolved"])
+    return {
+        "total": total,
+        "open": open_n,
+        "resolved": total - open_n,
+        "by_reason": {r["reason"]: r["n"] for r in rows},
+    }
+
+
+def feedback_stats_by_version() -> dict:
+    """按构建版本归因采纳率/改写率——回答"这次改动到底有没有变好"。
+
+    没有这个，prompt/模型改了也只能拍脑袋说"感觉好点了"。
+    """
+    with get_conn() as conn:
+        # 反馈通过 decision_id 关联到版本；没关联的单列到 unknown
+        rows = conn.execute(
+            "SELECT COALESCE(d.git_sha,'unknown') AS sha,"
+            " COUNT(*) AS n, SUM(f.adopted) AS adopted,"
+            " AVG(f.edit_ratio) AS avg_edit"
+            " FROM feedback f LEFT JOIN decisions d ON f.decision_id=d.id"
+            " GROUP BY sha ORDER BY n DESC"
+        ).fetchall()
+    by_version = {}
+    for r in rows:
+        n = r["n"]
+        by_version[r["sha"]] = {
+            "n": n,
+            "adopt_rate": round((r["adopted"] or 0) / n, 3) if n else 0.0,
+            "avg_edit_ratio": round(r["avg_edit"] or 0, 3),
+        }
+    # 转人工率按版本（决策快照里直接有）
+    with get_conn() as conn:
+        erows = conn.execute(
+            "SELECT git_sha, COUNT(*) AS n, SUM(need_human) AS esc"
+            " FROM decisions GROUP BY git_sha"
+        ).fetchall()
+    for r in erows:
+        sha = r["git_sha"] or "unknown"
+        v = by_version.setdefault(sha, {"n": 0, "adopt_rate": 0.0, "avg_edit_ratio": 0.0})
+        v["decisions"] = r["n"]
+        v["escalate_rate"] = round((r["esc"] or 0) / r["n"], 3) if r["n"] else 0.0
+    return by_version

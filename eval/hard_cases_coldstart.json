@@ -1,0 +1,24 @@
+{
+  "version": "v1",
+  "note": "对抗性冷启动难例集：口语改写/跨句指代/语序颠倒/错别字/多意图混排。与 retrieval_cases.json 的 20 条静态集不重复。这些是'更接近线上真实长尾'的探针，不追求 100% 命中，只作为观察基线——难例回归看趋势不看绝对值。source 用知识库里真实存在的条款标题。",
+  "cases": [
+    {"query": "东西买了好几天一点动静都没有 是不是丢了 我要不要重新买", "source": "快递停滞超过 48 小时", "category": "物流异常", "reason": "coldstart-口语长句"},
+    {"query": "显示都签收了 可我手里压根没见到包裹 这算怎么回事", "source": "显示签收但客户未收到", "category": "物流异常", "reason": "coldstart-口语"},
+    {"query": "那个钱我啥时候能拿到手 等着交房租呢", "source": "退款到账时间", "category": "退款售后", "reason": "coldstart-口语同义"},
+    {"query": "七天无理由那个运费 到底是我出还是你们出来着", "source": "运费承担规则", "category": "退款售后", "reason": "coldstart-语序倒装"},
+    {"query": "换个新的那个运费谁给报啊 是不是商家掏", "source": "换货流程与运费", "category": "退款售后", "reason": "coldstart-同义改写"},
+    {"query": "登录密码忘了 邮箱也不用了 手机号也换了 我还能怎么办", "source": "忘记密码", "category": "账号问题", "reason": "coldstart-多条件叠加"},
+    {"query": "验证码短信死活不来 登不进去 急用", "source": "收不到验证码", "category": "账号问题", "reason": "coldstart-口语"},
+    {"query": "别人拿我手机号注册了个号 这不是我干的 怎么处理", "source": "手机号被他人冒用注册", "category": "账号问题", "reason": "coldstart-跨句指代"},
+    {"query": "csv用excel打开全是蟠桃 一堆方框 咋整", "source": "导出文件乱码", "category": "产品使用", "reason": "coldstart-错别字+口语"},
+    {"query": "一次传好多条就失败 是不是有上限啊 几百条那种", "source": "批量导入失败", "category": "产品使用", "reason": "coldstart-口语"},
+    {"query": "小票打出来乱七八糟的 对不上 客户都看不懂", "source": "打印格式不对", "category": "产品使用", "reason": "coldstart-口语"},
+    {"query": "我那个件儿卡半道了 三天了 一动不动 谁管啊", "source": "快递停滞超过 48 小时", "category": "物流异常", "reason": "coldstart-口语长句"},
+    {"query": "已经发出去了 我不想要了 能不能拦下来把钱退我", "source": "已发货订单的拦截退款", "category": "退款售后", "reason": "coldstart-多意图"},
+    {"query": "我搬家的 收货地方得换个地方 咋弄这个", "source": "修改收货地址", "category": "物流异常", "reason": "coldstart-口语"},
+    {"query": "同城说好一天到 现在两天了连影子都没有", "source": "时效承诺口径", "category": "物流异常", "reason": "coldstart-口语"},
+    {"query": "快递小哥就打了个电话 人没来 件也没给我 就走了", "source": "派送失败处理", "category": "物流异常", "reason": "coldstart-跨句"},
+    {"query": "退回去的东西 吊牌让我剪了 还能退不", "source": "影响二次销售的判定", "category": "退款售后", "reason": "coldstart-口语"},
+    {"query": "货款是退到我付款那个卡里吗 还是退别的地方", "source": "退款去向", "category": "退款售后", "reason": "coldstart-口语选择问"}
+  ]
+}

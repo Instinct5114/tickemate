@@ -268,6 +268,29 @@ def run_ticket(
         "need_human": str(bool(result.get("need_human"))).lower(),
     })
 
+    # 3.5) 决策快照：记录"这次 query 当时是怎么决策的"，供反馈归因与难例沉淀。
+    #      这是评测闭环的地基——没有它，反馈只有草稿文本，无法归因到版本/检索/置信度。
+    #      写入失败不影响主流程（save_decision 内部已吞异常）。
+    decision_id = 0
+    try:
+        from .db import save_decision
+        decision_id = save_decision(
+            ticket_id=ticket_id,
+            query=content,
+            category=result.get("category", ""),
+            confidence=result.get("confidence", 0.0),
+            assigned_expert=result.get("assigned_expert", ""),
+            kb_sources=[h.get("source", "") for h in (result.get("kb_hits") or [])],
+            draft_reply=draft,
+            need_human=bool(result.get("need_human")),
+            handoff_reason=(result.get("handoff") or {}).get("reason", ""),
+            model=settings.model if settings.use_llm else "offline",
+            git_sha=os.getenv("GIT_SHA", "dev"),
+            prompt_version=os.getenv("PROMPT_VERSION", ""),
+        )
+    except Exception:  # noqa: BLE001 - 埋点失败绝不影响工单返回
+        pass
+
     customer_info = None
     if customer_id:
         from .db import query_customer
@@ -288,6 +311,7 @@ def run_ticket(
         review_history=result.get("review_history", []),
         conversation=[ConversationTurn(**t) for t in full_convo],
         trace=result.get("trace", []),
+        decision_id=decision_id,
     )
 
 
