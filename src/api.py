@@ -25,8 +25,8 @@ from .db import (add_hard_case, feedback_stats, feedback_stats_by_version,
                  mark_adopted, resolve_hard_case, save_feedback,
                  save_feedback_with_context, ticket_stats)
 from .graph import run_ticket
-from .kb_registry import (archive, audit_log, detect_conflicts, list_entries,
-                          publish, upsert_entry)
+from .kb_registry import (archive, audit_log, delete_entry, detect_conflicts,
+                          list_entries, publish, upsert_entry)
 from .logging_conf import fallback_counts, read_trace, setup_logging
 from .metrics import inc as metric_inc, render as render_metrics
 from .rag import get_kb, load_kb_chunks_managed, rebuild_index
@@ -294,6 +294,17 @@ def kb_upsert(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return {"ok": True, "entry": entry}
+
+
+@app.delete("/kb/entries")
+def kb_delete(source: str, actor: str = "", _=Depends(guard)) -> dict:
+    """删除登记（不删 md 正文）。删除后该 source 回到"未登记=默认放行"。
+
+    用于验证脚本收尾清理，避免演示/测试留下脏登记。
+    """
+    if not delete_entry(source, actor):
+        raise HTTPException(status_code=404, detail="条目不存在")
+    return {"ok": True, "source": source}
 
 
 @app.post("/kb/publish")

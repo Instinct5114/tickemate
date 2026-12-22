@@ -136,6 +136,17 @@ def test_publish_and_audit_trail():
         kr.delete_entry(src)
 
 
+def test_delete_entry_restores_default_pass():
+    """删除登记后回到"未登记=默认放行"，且审计流水留痕。"""
+    src = "测试.md#可删除条款"
+    kr.upsert_entry(src, topic="t_del", status="draft", actor="tester")
+    assert kr.apply_policy([{"text": "内容", "source": src}])[0] == []
+    assert kr.delete_entry(src, actor="tester")
+    assert kr.get_entry(src) is None
+    assert len(kr.apply_policy([{"text": "内容", "source": src}])[0]) == 1
+    assert any(e["action"] == "delete" for e in kr.audit_log(src))
+
+
 def test_invalid_effective_window_rejected():
     with pytest.raises(ValueError, match="effective_from"):
         kr.upsert_entry("测试.md#非法", topic="t_bad", status="draft",
