@@ -272,6 +272,10 @@ def init_db(reset: bool = False) -> None:
             for t in ("hard_cases", "decisions", "feedback", "tickets", "customers", "orders"):
                 cur.execute(f"DROP TABLE IF EXISTS {t}")
         cur.executescript(SCHEMA)
+        # 知识库注册表建表（第②项）。放在这里而非单独入口，保证任何
+        # init_db 调用方都自动具备注册表，不会出现"表不存在"的竞态。
+        from .kb_registry import init_kb_registry
+        init_kb_registry(cur)
         # 轻量迁移：旧库可能没有下列列，补上（幂等）
         fb_cols = {r["name"] for r in cur.execute("PRAGMA table_info(feedback)").fetchall()}
         for col, ddl in (

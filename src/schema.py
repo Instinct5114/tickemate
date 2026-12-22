@@ -125,3 +125,5 @@ class HealthOut(BaseModel):
     build: dict = Field(default_factory=dict,
                         description="构建身份：version/git_sha/build_time，"
                         "用于确认容器里跑的是不是最新一次构建")
+    kb: dict = Field(default_factory=dict,
+                     description="知识库治理：登记条目数/可用条款数/过滤与冲突摘要")

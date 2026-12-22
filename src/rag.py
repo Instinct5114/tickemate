@@ -51,7 +51,11 @@ def split_markdown(text: str, source: str, chunk_size: int = 500,
 
 
 def load_kb_chunks(kb_dir: str | None = None) -> list[dict]:
-    """读取 data/kb 下所有 md/txt 并切块。"""
+    """读取 data/kb 下所有 md/txt 并切块（纯文件视角，不应用注册表策略）。
+
+    保留这个"原始"函数供评测脚本和 build_kb 使用，避免改评测基线。
+    线上检索走 load_kb_chunks_managed()，它会叠加注册表的生效/审核策略。
+    """
     kb_dir = kb_dir or settings.kb_dir
     chunks: list[dict] = []
     if not os.path.isdir(kb_dir):
@@ -62,6 +66,21 @@ def load_kb_chunks(kb_dir: str | None = None) -> list[dict]:
         with open(os.path.join(kb_dir, name), encoding="utf-8") as f:
             chunks.extend(split_markdown(f.read(), name))
     return chunks
+
+
+def load_kb_chunks_managed(kb_dir: str | None = None) -> list[dict]:
+    """线上检索用的加载入口：切块后叠加注册表策略（草稿/过期/冲突消解）。
+
+    未登记任何条目时，apply_policy 原样放行所有 chunks —— 行为与改造前
+    完全一致，这是"注册表按需启用"的兼容保证。策略报告存到 kb_registry，
+    供 /health 回答"为什么这条条款没被检索到"。
+    """
+    from .kb_registry import apply_policy, set_last_report
+
+    chunks = load_kb_chunks(kb_dir)
+    kept, report = apply_policy(chunks)
+    set_last_report(report)
+    return kept
 
 
 # ------------------------------------------------------------------ 关键词兜底
@@ -389,7 +408,7 @@ def get_kb(rebuild: bool = False) -> object:
     if _kb is not None and not rebuild:
         return _kb
 
-    chunks = load_kb_chunks()
+    chunks = load_kb_chunks_managed()
     backend = _resolve_backend()
     strict = backend in ("qwen", "minilm")
 
@@ -441,7 +460,7 @@ def build_index() -> dict:
     """重建索引，供 scripts/build_kb.py 调用。"""
     global _kb
     _kb = None
-    chunks = load_kb_chunks()
+    chunks = load_kb_chunks_managed()
     backend = _resolve_backend()
 
     if backend in ("hybrid", "qwen"):
@@ -453,6 +472,33 @@ def build_index() -> dict:
         return {"backend": "chroma", "chunks": idx.build(chunks)}
 
     return {"backend": "keyword", "chunks": len(chunks)}
+
+
+def rebuild_index(apply_policy: bool = True) -> dict:
+    """重建检索索引（KB 管理接口用）。
+
+    apply_policy=True 时先用注册表过滤（草稿/过期/冲突落选的条款不进索引），
+    这是"改一条知识不用重启、发布后立即生效"的落点。
+    返回本次索引的片段数与策略报告，便于接口回显"为什么少了几条"。
+    """
+    global _kb
+    _kb = None
+    if apply_policy:
+        chunks = load_kb_chunks_managed()
+    else:
+        chunks = load_kb_chunks()
+    backend = _resolve_backend()
+    info: dict = {"backend": backend, "chunks": len(chunks)}
+
+    if backend in ("hybrid", "qwen"):
+        vinfo = VectorIndex(chunks).build(force=True)
+        info.update(vinfo)
+    elif backend == "minilm":
+        info["chunks"] = ChromaIndex().build(chunks)
+
+    from .kb_registry import last_policy_report
+    info["policy"] = last_policy_report() if apply_policy else None
+    return info
 
 
 def kb_context_for_prompt(hits: list[KbHit]) -> str:

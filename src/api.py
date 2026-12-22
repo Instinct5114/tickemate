@@ -25,9 +25,11 @@ from .db import (add_hard_case, feedback_stats, feedback_stats_by_version,
                  mark_adopted, resolve_hard_case, save_feedback,
                  save_feedback_with_context, ticket_stats)
 from .graph import run_ticket
+from .kb_registry import (archive, audit_log, detect_conflicts, list_entries,
+                          publish, upsert_entry)
 from .logging_conf import fallback_counts, read_trace, setup_logging
 from .metrics import inc as metric_inc, render as render_metrics
-from .rag import get_kb
+from .rag import get_kb, load_kb_chunks_managed, rebuild_index
 from .schema import HealthOut, TicketIn, TicketOut
 from .security import guard
 from .tools import ALL_TOOLS
@@ -130,6 +132,21 @@ def _retrieval_info() -> dict:
     }
 
 
+def _kb_info() -> dict:
+    """知识库治理实况：登记数、可用条款数、被过滤/冲突压掉的条款。"""
+    from .kb_registry import detect_conflicts, last_policy_report
+
+    report = last_policy_report()
+    return {
+        "registered": report.get("registered", 0),
+        "total_chunks": report.get("total", 0),
+        "available": report.get("available", 0),
+        "dropped_count": len(report.get("dropped", [])),
+        "suppressed_count": len(report.get("suppressed_conflicts", [])),
+        "open_conflicts": len(detect_conflicts()),
+    }
+
+
 @app.get("/health", response_model=HealthOut)
 def health() -> HealthOut:
     return HealthOut(
@@ -142,6 +159,7 @@ def health() -> HealthOut:
         cache=DRAFT_CACHE.stats(),
         retrieval=_retrieval_info(),
         build=_build_info(),
+        kb=_kb_info(),
     )
 
 
@@ -239,6 +257,95 @@ def resolve_hard_case_api(case_id: int, resolved: bool = True,
     if not ok:
         raise HTTPException(status_code=404, detail="难例不存在")
     return {"ok": True, "case_id": case_id, "resolved": resolved}
+
+
+# ---------------------------------------------------------------- KB 工程化（第②项）
+
+@app.get("/kb/entries")
+def kb_list(status: Optional[str] = None, limit: int = 200) -> dict:
+    """列出知识条目登记（版本/状态/生效窗口/优先级/审核人）。"""
+    return {"entries": list_entries(status, limit), "conflicts": detect_conflicts()}
+
+
+@app.post("/kb/entries")
+def kb_upsert(
+    source: str,
+    topic: str = "",
+    status: str = "draft",
+    priority: int = 0,
+    effective_from: Optional[str] = None,
+    effective_to: Optional[str] = None,
+    content_hash_value: str = "",
+    change_note: str = "",
+    actor: str = "",
+    bump_version: bool = False,
+    _=Depends(guard),
+) -> dict:
+    """登记/更新一个条目。默认 draft——登记后不会立刻进检索，需 publish。
+
+    source 必须与 md 切块里的 source 一致（形如 退款与售后.md#退款到账时间），
+    否则这条登记"挂不上"任何正文，策略过滤时对现有条款无影响。
+    """
+    try:
+        entry = upsert_entry(
+            source, topic, status, priority, effective_from, effective_to,
+            content_hash_value, change_note, actor, bump_version,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"ok": True, "entry": entry}
+
+
+@app.post("/kb/publish")
+def kb_publish(source: str, actor: str = "", priority: Optional[int] = None,
+               _=Depends(guard)) -> dict:
+    """审核通过：draft → published，可同时调整冲突优先级。
+
+    source 用 query 参数而非 path：source 形如 `退款与售后.md#退款到账时间`，
+    `#` 在 URL 里是 fragment 分隔符，放 path 中会被截断导致 404（踩过这个坑）。
+    """
+    if not publish(source, actor, priority):
+        raise HTTPException(status_code=404, detail="条目不存在")
+    return {"ok": True, "source": source, "status": "published"}
+
+
+@app.post("/kb/archive")
+def kb_archive(source: str, actor: str = "", _=Depends(guard)) -> dict:
+    """下架：条目不再进检索，但保留版本历史。source 同样用 query 参数。"""
+    if not archive(source, actor):
+        raise HTTPException(status_code=404, detail="条目不存在")
+    return {"ok": True, "source": source, "status": "archived"}
+
+
+@app.get("/kb/conflicts")
+def kb_conflicts() -> dict:
+    """检测同 topic 多条 published 的潜在冲突（发布前先看这里）。"""
+    conflicts = detect_conflicts()
+    return {"count": len(conflicts), "conflicts": conflicts}
+
+
+@app.get("/kb/audit")
+def kb_audit_log(source: Optional[str] = None, limit: int = 100) -> dict:
+    """审核/变更流水：谁在何时发布/下架了哪条。合规追溯用。"""
+    return {"events": audit_log(source, limit)}
+
+
+@app.post("/kb/reindex")
+def kb_reindex(apply_policy: bool = True, _=Depends(guard)) -> dict:
+    """重建检索索引。改完 md 或发布/下架条目后调一次，立即生效无需重启。"""
+    return rebuild_index(apply_policy=apply_policy)
+
+
+@app.get("/kb/preview")
+def kb_preview() -> dict:
+    """预览当前"策略过滤后真正进入检索的条款"——验证草稿/过期/冲突是否生效。"""
+    from .kb_registry import last_policy_report
+    chunks = load_kb_chunks_managed()
+    return {
+        "available": len(chunks),
+        "sources": [c["source"] for c in chunks],
+        "policy": last_policy_report(),
+    }
 
 
 @app.get("/trace/{ticket_id}")
