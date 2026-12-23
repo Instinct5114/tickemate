@@ -58,3 +58,11 @@ def test_one_click_scripts_reference_dev_compose():
         script = (ROOT / "scripts" / name).read_text(encoding="utf-8")
         assert "docker-compose.dev.yml" in script
         assert "reindex" in script
+
+
+def test_update_subcommand_syncs_via_git_pull_without_unzip():
+    """工作目录靠 Git 同步，不靠解压 zip、也不靠重新构建镜像。"""
+    for name in ("dev_sync.bat", "dev_sync.sh"):
+        script = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+        assert "update" in script
+        assert "git pull --ff-only" in script

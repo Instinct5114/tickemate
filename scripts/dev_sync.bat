@@ -9,11 +9,12 @@ set "ACTION=%~1"
 if "%ACTION%"=="" set "ACTION=start"
 
 if /i "%ACTION%"=="start"   goto :start
+if /i "%ACTION%"=="update"  goto :update
 if /i "%ACTION%"=="reindex" goto :reindex
 if /i "%ACTION%"=="status"  goto :status
 if /i "%ACTION%"=="stop"    goto :stop
 echo 未知参数: %ACTION%
-echo 用法: scripts\dev_sync.bat [start^|reindex^|status^|stop]
+echo 用法: scripts\dev_sync.bat [start^|update^|reindex^|status^|stop]
 exit /b 1
 
 :start
@@ -37,7 +38,28 @@ echo.
 echo.
 echo [OK] 同步已生效：修改本地 src\ / ui\ / data\kb\ 下的文件，Docker 会自动热重载
 echo      改知识库 md 后执行一次：scripts\dev_sync.bat reindex
-echo      改完提交推送：git add -A ^&^& git commit -m "..." ^&^& git push
+echo      同步/升级用 Git：scripts\dev_sync.bat update（不解压、不重建容器）
+echo      本地改动提交推送：git add -A ^&^& git commit -m "..." ^&^& git push
+exit /b 0
+
+:update
+echo === 用 Git 同步工作目录（不解压、不重建容器）===
+git pull --ff-only
+if errorlevel 1 (
+    echo 拉取失败：本地有未提交改动或历史分叉。先执行 git status 查看，提交后再 update。
+    exit /b 1
+)
+echo === 等待热重载 ===
+curl -s -m 2 "%BASE_URL%/health" >nul 2>nul
+if not errorlevel 1 (
+    curl -s -X POST "%BASE_URL%/kb/reindex" >nul 2>nul
+    echo === 当前服务状态 ===
+    curl -s "%BASE_URL%/health"
+    echo.
+    echo [OK] 已同步到本地工作目录，容器自动热重载完成
+    exit /b 0
+)
+echo [提示] 代码已更新，但服务未运行；先执行 scripts\dev_sync.bat start
 exit /b 0
 
 :reindex
