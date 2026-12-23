@@ -39,14 +39,16 @@ echo.
 echo [OK] 同步已生效：修改本地 src\ / ui\ / data\kb\ 下的文件，Docker 会自动热重载
 echo      改知识库 md 后执行一次：scripts\dev_sync.bat reindex
 echo      同步/升级用 Git：scripts\dev_sync.bat update（不解压、不重建容器）
-echo      本地改动提交推送：git add -A ^&^& git commit -m "..." ^&^& git push
+echo      本地改动提交推送：先 git add -A，再 git commit，再 git push
 exit /b 0
 
 :update
 echo === 用 Git 同步工作目录（不解压、不重建容器）===
 git pull --ff-only
 if errorlevel 1 (
-    echo 拉取失败：本地有未提交改动或历史分叉。先执行 git status 查看，提交后再 update。
+    echo 拉取失败。请按报错区分：
+    echo   1. 若出现 Could not connect to github.com / timeout：本机网络问题，检查代理后重试
+    echo   2. 若出现 local changes / diverged：先执行 git status 处理未提交改动或历史分叉
     exit /b 1
 )
 echo === 等待热重载 ===

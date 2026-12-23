@@ -31,7 +31,9 @@ case "$ACTION" in
   update)
     echo "=== 用 Git 同步工作目录（不解压、不重建容器）==="
     if ! git pull --ff-only; then
-      echo "拉取失败：本地有未提交改动或历史分叉。先 git status 查看，提交的提交后再执行 update。" >&2
+      echo "拉取失败。请按报错区分：" >&2
+      echo "  1. 若出现 Could not connect to github.com / timeout：本机网络问题，检查代理后重试" >&2
+      echo "  2. 若出现 local changes / diverged：先 git status 处理未提交改动或历史分叉" >&2
       exit 1
     fi
     echo "=== 等待热重载 ==="
