@@ -20,8 +20,52 @@ jobs:
           pip install -r requirements.txt -r requirements-dev.txt
       - name: 静态检查
         run: ruff check src tests scripts || true
-      - name: 测试
+      - name: 单元测试
         env:
           USE_LLM: "0"
           EMBEDDING_BACKEND: keyword
         run: pytest -q
+
+  # 真实 PG/Redis service containers：不是 fake 驱动契约测试
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: tickemate
+          POSTGRES_PASSWORD: tickemate
+          POSTGRES_DB: tickemate
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U tickemate -d tickemate"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: 安装依赖（含真实 PG/Redis 驱动）
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt -r requirements-prod.txt
+      - name: 真实 PG/Redis 集成测试
+        env:
+          USE_LLM: "0"
+          EMBEDDING_BACKEND: keyword
+          DB_BACKEND: postgres
+          DATABASE_URL: postgresql://tickemate:tickemate@127.0.0.1:5432/tickemate
+          CACHE_BACKEND: redis
+          REDIS_URL: redis://127.0.0.1:6379/0
+          CHECKPOINTER: postgres
+          RATE_LIMIT_BACKEND: redis
+        run: pytest -q -m integration tests/integration

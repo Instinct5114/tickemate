@@ -77,6 +77,8 @@ class Settings:
     rate_limit_enabled: bool = _b("RATE_LIMIT_ENABLED", True)
     rate_limit_qpm: int = int(os.getenv("RATE_LIMIT_QPM", "30"))    # 每客户端每分钟请求数
     rate_limit_day: int = int(os.getenv("RATE_LIMIT_DAY", "1000"))  # 每客户端每日请求数
+    # auto：配了 REDIS_URL 且 Redis 可用则跨实例共享计数，否则退化为进程内内存
+    rate_limit_backend: str = os.getenv("RATE_LIMIT_BACKEND", "auto")
 
     # ---- 模型调用韧性：超时 + 重试
     # 不设超时是大忌：上游卡住会一直占着工作线程，几个请求就能把服务拖垮。

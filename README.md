@@ -211,7 +211,7 @@ tickemate/
 
 ## 开发进度
 
-> 全部 10 天计划已完成，并完成两轮企业级加固（v0.7 / v0.8 / v0.9）与 10 项企业级改造（进行中，已完成第①~⑤项）：**174 项测试全绿**（装了 `mcp` 时；未装则 171 passed + 1 skipped——`test_mcp.py` 整模块跳过，属预期，装 `pip install -r requirements-full.txt` 即恢复 174）、26 条主评测 + 20 条独立检索评测 + 18 条对抗难例通过。第⑤项已用真实 PostgreSQL 16 + Redis 7 + PostgresSaver 联调验收（`scripts/verify_prod_stack.py`）。
+> 全部 10 天计划已完成，并完成两轮企业级加固（v0.7 / v0.8 / v0.9）与 10 项企业级改造（进行中，已完成第①~⑤项）：**178 项单元测试全绿**（装了 `mcp` 时；未装则 175 passed + 1 skipped——`test_mcp.py` 整模块跳过，属预期，装 `pip install -r requirements-full.txt` 即恢复 178），另有 **5 项真实 PG/Redis 集成测试**（`pytest -m integration`，CI 用 service containers 跑）、26 条主评测 + 20 条独立检索评测 + 18 条对抗难例通过。第⑤项提供项目内一键启动真实 PG/Redis/PostgresSaver/Redis 限流与双实例联调脚本（见下方「真实 PG/Redis 本地复现」）。
 
 | 天 | 任务 | 状态 |
 |---|---|---|
@@ -246,6 +246,39 @@ python eval/run_eval.py         # 主评测：分类/检索命中/转人工，26
 python eval/retrieval_eval.py        # 检索质量：20 条独立标注，recall@3=100% / MRR=0.975
 python eval/retrieval_eval.py -v     # 逐条打印"问了什么 → 命中什么 → 对不对"（验收时用）
 python eval/feedback_eval.py    # 反馈闭环 A/B（真实效果需 USE_LLM=1）
+```
+
+### 真实 PG/Redis 本地复现（第⑤项）
+
+一条命令起全栈（含 PostgreSQL 16 + Redis 7 + 开发同步 api/ui）：
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+```
+
+`docker compose ps` 应见 `postgres`、`redis`、`api`、`ui` 四个容器 healthy。
+`curl -s http://127.0.0.1:8000/health` 应见四项真实后端且 `degraded_reason` 全为空：
+
+```
+storage.backend=postgres  checkpointer_info.backend=postgres
+cache.backend=redis       rate_limit.backend=redis
+```
+
+CI 等价的真实集成测试（也可以在你本机跑，连 compose 起的实例）：
+
+```bash
+export DATABASE_URL=postgresql://tickemate:tickemate@127.0.0.1:5432/tickemate
+export REDIS_URL=redis://127.0.0.1:6379/0
+pip install -r requirements-prod.txt
+pytest -q -m integration tests/integration     # 预期 5 passed
+```
+
+双实例联调脚本（自动起两个 uvicorn 实例，共享同一 PG/Redis，验证跨实例限流、PostgresSaver 多轮记忆、Redis 缓存，跑完自动清理）：
+
+```bash
+python scripts/verify_prod_stack.py
+# 预期：A/B 两实例四项后端生效；qpm=3 时 A:200 A:200 B:200 B:429；
+#       PG checkpoints 中 conversation 条数=4；✓ 全部通过并清理
 ```
 
 ---
@@ -325,7 +358,7 @@ scrape_configs:
    > 配了无效 key 时 `EMBEDDING_BACKEND=auto` 会显式降级：`/health` 的 `degraded_reason` 写明原因、
    > `fallbacks` +1，不会假装向量在工作。换 key 后先跑 `python3.11 -m scripts.check_embedding` 确认一次。
 2. **离线分类是规则匹配**：不配模型 key 时只识别典型关键词；配 `DEEPSEEK_API_KEY` 后切换为模型语义分类。
-3. **生产多实例需换 PostgreSQL + Redis 限流**：业务存储、结果缓存与多轮记忆（`PostgresSaver`）已支持 PG/Redis 并真实联调（见 `requirements-prod.txt` 与 `scripts/verify_prod_stack.py`）；限流仍是进程内令牌桶，跨实例需接 Redis 限流。
+3. **生产多实例架构已就绪**：业务存储、结果缓存、多轮记忆（`PostgresSaver`）与限流均已支持真实 PG/Redis 并经双实例联调验证；CI 以 service containers 跑真实集成测试，详见「真实 PG/Redis 本地复现」。
 4. **鉴权默认关闭**：公网演示链接开箱可用，靠限流防滥用；生产环境设 `AUTH_ENABLED=1` 并配 `API_KEYS` 白名单。
 5. **缓存只覆盖"同措辞的小扰动"**：近重复判定用序列相似度（阈值 0.9），能命中"退款多久能到账 / 退款多久才能到账"，但命中不了"怎么改收货地址 / 如何修改收货地址"这类**同义改写**（相似度 0.67）。同义问题由检索层的同义词扩展解决，缓存层不猜——猜错就会把 A 问题的答案发给问 B 的客户。
 6. **缓存与限流都是进程内单例**：多实例部署时缓存命中率会按实例分摊、限流阈值也会各算各的，生产要换 Redis。这是已知边界，不是遗漏。

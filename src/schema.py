@@ -137,3 +137,6 @@ class HealthOut(BaseModel):
     storage: dict = Field(default_factory=dict,
                           description="存储后端实况：backend/pool_size/degraded_reason，"
                           "与 cache.backend 一起披露真实运行形态")
+    rate_limit: dict = Field(default_factory=dict,
+                             description="限流后端实况：backend/qpm/per_day/degraded_reason，"
+                             "redis 表示多实例共享配额")

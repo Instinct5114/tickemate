@@ -1,4 +1,4 @@
-"""接口安全：API Key 鉴权 + 滑动窗口限流。
+"""接口安全：API Key 鉴权 + 滑动窗口限流（内存 / Redis 跨实例）。
 
 为什么要有这一层：
 公网演示链接对所有人开放，若不设防，任何人都能刷 /tickets/process，
@@ -9,14 +9,16 @@
 设计取舍：
 - 鉴权默认关闭（AUTH_ENABLED=0），保证演示链接开箱可用；生产置 1 并配白名单。
 - 限流默认开启，即便鉴权关闭也能兜住匿名刷量；阈值可用环境变量调。
-- 演示页通过 DEMO_API_KEY 带上一个公共 key，纳入同一套限流口径。
-- 实现是进程内内存版：单机演示足够；多实例生产应换成 Redis 共享计数器
-  （接口已抽象成 check()，替换实现不影响调用方）。
+- RATE_LIMIT_BACKEND=auto|memory|redis：auto 下配了 REDIS_URL 就走 Redis
+  ZSET 原子 Lua 脚本，多实例共享同一计数；Redis 不可用时降级内存并在
+  /health 的 rate_limit.degraded_reason 如实披露，不静默失效。
 """
 from __future__ import annotations
 
+import hashlib
 import threading
 import time
+import uuid
 from collections import defaultdict, deque
 
 from fastapi import Header, HTTPException, Request
@@ -26,13 +28,7 @@ from .logging_conf import log
 
 
 class SlidingWindowLimiter:
-    """按 client key 分别计数的滑动窗口限流器。
-
-    两个窗口：
-    - qpm：最近 60 秒内请求数 <= rate_limit_qpm
-    - day：最近 24 小时内请求数 <= rate_limit_day
-    超限时返回 (False, 窗口名)，调用方据此回 429。
-    """
+    """进程内按 client key 分别计数的滑动窗口限流器（单机默认）。"""
 
     def __init__(self, qpm: int, per_day: int):
         self.qpm = max(qpm, 1)
@@ -69,7 +65,107 @@ class SlidingWindowLimiter:
                 self._day.pop(key, None)
 
 
-_limiter = SlidingWindowLimiter(settings.rate_limit_qpm, settings.rate_limit_day)
+# 以 Redis 服务器 TIME 为准，避免多实例时钟漂移；一次 Lua 原子完成两窗口检查与写入
+_REDIS_LIMIT_LUA = """
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+local qpm = tonumber(ARGV[1])
+local day = tonumber(ARGV[2])
+local member = tostring(now) .. ':' .. ARGV[3]
+local k1, k2 = KEYS[1], KEYS[2]
+redis.call('ZREMRANGEBYSCORE', k1, 0, now - 60000)
+redis.call('ZREMRANGEBYSCORE', k2, 0, now - 86400000)
+if redis.call('ZCARD', k1) >= qpm then return 'minute' end
+if redis.call('ZCARD', k2) >= day then return 'day' end
+redis.call('ZADD', k1, now, member)
+redis.call('ZADD', k2, now, member)
+redis.call('PEXPIRE', k1, 60000)
+redis.call('PEXPIRE', k2, 86400000)
+return 'ok'
+"""
+
+
+class RedisSlidingLimiter:
+    """Redis ZSET 滑动窗口限流：多个 uvicorn 实例共享同一配额。"""
+
+    def __init__(self, url: str, qpm: int, per_day: int, timeout: float = 1.0):
+        self.qpm = max(qpm, 1)
+        self.per_day = max(per_day, 1)
+        self.backend = "redis"
+        self.degraded_reason = ""
+        self._prefix = "tickemate:ratelimit:"
+        self._redis = None
+        try:
+            import redis
+            self._redis = redis.Redis.from_url(url, socket_timeout=timeout,
+                                               decode_responses=True)
+            self._redis.ping()
+        except Exception as e:  # noqa: BLE001 - 限流不可用药退内存，不能阻断服务
+            self._redis = None
+            self.degraded_reason = f"Redis 不可用，限流降级进程内计数：{type(e).__name__}"
+            log("warning", self.degraded_reason)
+        self._fallback = SlidingWindowLimiter(self.qpm, self.per_day)
+
+    @property
+    def redis_available(self) -> bool:
+        return self._redis is not None
+
+    def _keys(self, key: str) -> tuple[str, str]:
+        h = hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
+        return f"{self._prefix}{h}:minute", f"{self._prefix}{h}:day"
+
+    def check(self, key: str) -> tuple[bool, str]:
+        if self._redis is None:
+            return self._fallback.check(key)
+        k1, k2 = self._keys(key)
+        try:
+            res = self._redis.eval(
+                _REDIS_LIMIT_LUA, 2, k1, k2,
+                self.qpm, self.per_day, uuid.uuid4().hex,
+            )
+            return (True, "") if res == "ok" else (False, "每分钟" if res == "minute" else "每日")
+        except Exception as e:  # noqa: BLE001
+            self._redis = None
+            self.degraded_reason = f"Redis 限流失败，降级进程内计数：{type(e).__name__}"
+            log("warning", self.degraded_reason)
+            return self._fallback.check(key)
+
+    def reset(self, key: str | None = None) -> None:
+        self._fallback.reset(key)
+        if self._redis is None:
+            return
+        try:
+            pattern = (self._prefix + hashlib.sha1(key.encode("utf-8")).hexdigest()[:16] + ":*"
+                       if key else self._prefix + "*")
+            for k in self._redis.scan_iter(match=pattern, count=200):
+                self._redis.delete(k)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def build_limiter() -> SlidingWindowLimiter | RedisSlidingLimiter:
+    """按配置选择限流后端；auto 下 Redis 可用即跨实例共享。"""
+    req = (settings.rate_limit_backend or "auto").lower()
+    if settings.redis_url and req in ("auto", "redis"):
+        lim = RedisSlidingLimiter(settings.redis_url, settings.rate_limit_qpm,
+                                  settings.rate_limit_day, settings.redis_timeout)
+        if lim.redis_available or req == "redis":
+            return lim
+    return SlidingWindowLimiter(settings.rate_limit_qpm, settings.rate_limit_day)
+
+
+_limiter = build_limiter()
+
+
+def limiter_info() -> dict:
+    """给 /health 披露限流真实后端与降级原因。"""
+    return {
+        "backend": getattr(_limiter, "backend", "memory"),
+        "requested": (settings.rate_limit_backend or "auto").lower(),
+        "qpm": settings.rate_limit_qpm,
+        "per_day": settings.rate_limit_day,
+        "degraded_reason": getattr(_limiter, "degraded_reason", ""),
+    }
 
 
 def reset_limiter() -> None:

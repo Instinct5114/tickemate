@@ -7,8 +7,11 @@ ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PYTHONDONTWRITEBYTECODE=1
 # 用国内镜像加速；依赖均为预编译 wheel，无需 build-essential，故跳过 apt 安装
 RUN pip config set global.index-url https://mirrors.tencent.com/pypi/simple/
 
-COPY requirements.txt requirements-dev.txt requirements-full.txt ./
-RUN pip install --no-cache-dir -r requirements-full.txt
+COPY requirements.txt requirements-dev.txt requirements-full.txt requirements-prod.txt ./
+# requirements-prod.txt 装进镜像：psycopg / psycopg-pool / redis /
+# langgraph-checkpoint-postgres。否则容器里即使配了 DATABASE_URL 也会
+# 静默降级 SQLite，无法连 compose 起的真实 PG/Redis。
+RUN pip install --no-cache-dir -r requirements-full.txt -r requirements-prod.txt
 
 COPY . .
 

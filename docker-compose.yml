@@ -13,8 +13,52 @@ x-app-env: &app-env
   USE_LLM: ${USE_LLM:-0}
   EMBEDDING_BACKEND: ${EMBEDDING_BACKEND:-keyword}
   CONFIDENCE_THRESHOLD: ${CONFIDENCE_THRESHOLD:-0.6}
+  # 第⑤项：真实 PostgreSQL / Redis / PostgresSaver / 跨实例限流。
+  # 默认指向本 compose 内的 postgres / redis；在 .env 里覆盖 DATABASE_URL / REDIS_URL
+  # 即可接外部托管实例，compose 插值会自动读取 .env。
+  DB_BACKEND: ${DB_BACKEND:-auto}
+  DATABASE_URL: ${DATABASE_URL:-postgresql://tickemate:tickemate@postgres:5432/tickemate}
+  DB_POOL_SIZE: ${DB_POOL_SIZE:-10}
+  CACHE_BACKEND: ${CACHE_BACKEND:-auto}
+  REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+  REDIS_TIMEOUT: ${REDIS_TIMEOUT:-1.0}
+  CHECKPOINTER: ${CHECKPOINTER:-auto}
+  RATE_LIMIT_BACKEND: ${RATE_LIMIT_BACKEND:-auto}
 
 services:
+  # 真实 PostgreSQL 16：业务表 + PostgresSaver checkpoint 表
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-tickemate}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tickemate}
+      POSTGRES_DB: ${POSTGRES_DB:-tickemate}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-tickemate} -d ${POSTGRES_DB:-tickemate}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  # 真实 Redis 7：跨实例草稿缓存 + 跨实例滑动窗口限流
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
   api:
     image: ${IMAGE:-ghcr.io/instinct5114/tickemate:latest}
     build:
@@ -35,6 +79,11 @@ services:
     volumes:
       - ./data:/app/data
       - ./logs:/app/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     restart: unless-stopped
 
   ui:
@@ -56,4 +105,12 @@ services:
     depends_on:
       api:
         condition: service_healthy
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisdata:

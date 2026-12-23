@@ -33,7 +33,7 @@ from .logging_conf import fallback_counts, read_trace, setup_logging
 from .metrics import inc as metric_inc, render as render_metrics
 from .rag import get_kb, load_kb_chunks_managed, rebuild_index
 from .schema import HealthOut, TicketIn, TicketOut
-from .security import guard
+from .security import guard, limiter_info
 from .storage import storage_info
 from .tools import ALL_TOOLS
 
@@ -167,6 +167,7 @@ def health() -> HealthOut:
         build=_build_info(),
         kb=_kb_info(),
         storage=storage_info(),
+        rate_limit=limiter_info(),
     )
 
 

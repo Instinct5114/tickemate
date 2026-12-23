@@ -1,0 +1,137 @@
+"""真实 PostgreSQL + Redis + PostgresSaver 集成测试（CI service containers 跑）。
+
+与 tests/test_storage.py 的 fake 驱动契约测试不同，这里连真实实例，验证：
+- /health 披露真实后端且无降级
+- PG 方言（INSERT OR REPLACE / datetime('now', ?) / RETURNING id / TIMESTAMPTZ）
+- PostgresSaver 跨进程共享多轮记忆
+- Redis ZSET 限流跨实例共享配额
+- Redis 草稿缓存跨实例共享
+
+运行：
+    pytest -q -m integration tests/integration
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.integration
+
+ROOT = Path(__file__).resolve().parents[2]
+TID = "T-INTEGRATION-PROD"
+THREAD = "T-INTEGRATION-THREAD"
+
+
+@pytest.fixture(autouse=True)
+def _require_real_instances():
+    if not (os.getenv("DATABASE_URL") and os.getenv("REDIS_URL")):
+        pytest.skip("需真实 PG/Redis：设置 DATABASE_URL 与 REDIS_URL 后运行")
+
+
+@pytest.fixture(autouse=True)
+def _cleanup(_require_real_instances):
+    from src.db import get_conn
+    from src.security import reset_limiter
+
+    def _clear():
+        with get_conn() as conn:
+            for table in ("human_queue", "feedback", "hard_cases", "decisions", "tickets"):
+                conn.execute(f"DELETE FROM {table} WHERE ticket_id LIKE ?", (TID + "%",))
+            for table in ("checkpoints", "writes", "checkpoint_writes", "checkpoint_blobs"):
+                try:
+                    conn.execute(f"DELETE FROM {table} WHERE thread_id=?", (THREAD,))
+                except Exception:
+                    pass
+            conn.commit()
+        reset_limiter()
+        import redis
+        try:
+            rc = redis.Redis.from_url(os.environ["REDIS_URL"])
+            for k in rc.scan_iter(match="tickemate:draft:*", count=200):
+                rc.delete(k)
+        except Exception:
+            pass
+
+    _clear()
+    yield
+    _clear()
+
+
+def test_health_reports_real_backends():
+    from fastapi.testclient import TestClient
+    from src.api import app
+
+    h = TestClient(app).get("/health").json()
+    assert h["storage"]["backend"] == "postgres"
+    assert h["cache"]["backend"] == "redis" and h["cache"]["redis_available"]
+    assert h["storage"]["checkpointer_info"]["backend"] == "postgres"
+    assert h["rate_limit"]["backend"] == "redis"
+    assert not h["storage"]["degraded_reason"]
+    assert not h["cache"]["degraded_reason"]
+    assert not h["rate_limit"]["degraded_reason"]
+    assert not h["storage"]["checkpointer_info"]["degraded_reason"]
+
+
+def test_postgres_sql_dialects_and_decisions():
+    from src.db import init_db, save_decision, save_ticket, ticket_stats
+
+    init_db()
+    save_ticket(TID + "-1", "退款多久到账", "退款售后", 0.9, False)
+    save_ticket(TID + "-1", "退款多久到账（覆盖）", "退款售后", 0.95, False)  # INSERT OR REPLACE
+    did = save_decision(TID + "-1", "退款多久到账", "退款售后", 0.95,
+                        "refund", ["退款政策.md"], "草稿", False, "", "offline", "dev", "")
+    assert did > 0
+    assert ticket_stats(days=7)["total"] >= 1
+    assert ticket_stats()["total"] >= 1
+
+
+def _run_in_subprocess(code: str) -> str:
+    env = os.environ.copy()
+    env.update({"USE_LLM": "0", "EMBEDDING_BACKEND": "keyword", "PYTHONPATH": str(ROOT)})
+    r = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT), env=env,
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, f"子进程失败：{r.stderr[-800:]}"
+    return r.stdout.strip().splitlines()[-1]
+
+
+def test_postgres_saver_shares_memory_across_processes():
+    _run_in_subprocess(
+        "from src.graph import run_ticket; "
+        f"o=run_ticket('{TID}-1','我想申请退款',thread_id='{THREAD}'); "
+        "print(o.category)"
+    )
+    out = _run_in_subprocess(
+        "from src.graph import run_ticket, get_graph; "
+        f"o=run_ticket('{TID}-2','单号是 A1002',thread_id='{THREAD}'); "
+        f"s=get_graph().get_state({{'configurable':{{'thread_id':'{THREAD}'}}}}); "
+        "print(len((s.values or {}).get('conversation') or []))"
+    )
+    assert int(out) >= 4, "多轮记忆未跨进程累积"
+
+
+def test_redis_rate_limit_shared_across_instances():
+    from src.security import RedisSlidingLimiter
+
+    a = RedisSlidingLimiter(os.environ["REDIS_URL"], qpm=2, per_day=10)
+    b = RedisSlidingLimiter(os.environ["REDIS_URL"], qpm=2, per_day=10)
+    assert a.redis_available and b.redis_available
+    key = f"key:integration-{TID}"
+    assert a.check(key) == (True, "")
+    assert b.check(key) == (True, "")
+    ok, window = a.check(key)  # 两实例共享计数：第 3 次必被拒
+    assert not ok and window == "每分钟"
+    assert b.check(key)[0] is False
+
+
+def test_redis_cache_shared_across_instances():
+    from src.cache import RedisDraftCache
+
+    a = RedisDraftCache(os.environ["REDIS_URL"])
+    b = RedisDraftCache(os.environ["REDIS_URL"])
+    assert a.redis_available and b.redis_available
+    a.put("退款售后", "集成测试政策问题", "fp-x", "按知识库口径 1-3 个工作日到账")
+    assert b.get("退款售后", "集成测试政策问题", "fp-x") == "按知识库口径 1-3 个工作日到账"

@@ -66,3 +66,50 @@ def test_update_subcommand_syncs_via_git_pull_without_unzip():
         script = (ROOT / "scripts" / name).read_text(encoding="utf-8")
         assert "update" in script
         assert "git pull --ff-only" in script
+
+
+def test_compose_starts_real_postgres_and_redis():
+    """一条 compose 命令起真实 PG/Redis，带健康检查与持久卷。"""
+    base = _load("docker-compose.yml")
+    for svc, image in (("postgres", "postgres:16"), ("redis", "redis:7")):
+        assert image in base["services"][svc]["image"]
+        assert "healthcheck" in base["services"][svc]
+    assert "pgdata" in base["volumes"] and "redisdata" in base["volumes"]
+    api = base["services"]["api"]
+    for dep in ("postgres", "redis"):
+        assert api["depends_on"][dep]["condition"] == "service_healthy"
+    env = api["environment"]
+    assert "DATABASE_URL" in env and "postgres:5432" in env["DATABASE_URL"]
+    assert "REDIS_URL" in env and "redis:6379" in env["REDIS_URL"]
+    assert env["CHECKPOINTER"] == "${CHECKPOINTER:-auto}"
+    assert env["RATE_LIMIT_BACKEND"] == "${RATE_LIMIT_BACKEND:-auto}"
+
+
+def test_dockerfile_installs_prod_drivers():
+    """镜像必装 PG/Redis/PostgresSaver 驱动，否则容器会静默降级 SQLite。"""
+    df = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "requirements-prod.txt" in df
+    assert "-r requirements-prod.txt" in df
+
+
+def test_ci_runs_real_integration_with_service_containers():
+    ci = _load(".github/workflows/ci.yml")
+    job = ci["jobs"]["integration"]
+    assert "postgres:16" in job["services"]["postgres"]["image"]
+    assert "redis:7" in job["services"]["redis"]["image"]
+    assert "requirements-prod.txt" in " ".join(
+        s.get("run", "") for s in job["steps"])
+    step = [s for s in job["steps"]
+            if "pytest" in s.get("run", "") and "-m integration" in s.get("run", "")]
+    assert step, "CI 必须跑真实集成测试而非只跑 fake 契约测试"
+    assert step[0]["env"]["CHECKPOINTER"] == "postgres"
+    assert step[0]["env"]["RATE_LIMIT_BACKEND"] == "redis"
+
+
+def test_verify_script_spawns_two_instances_and_checks_cross_instance():
+    """双实例联调脚本必须覆盖跨实例限流与 PostgresSaver 多轮记忆。"""
+    script = (ROOT / "scripts" / "verify_prod_stack.py").read_text(encoding="utf-8")
+    assert "_spawn_instance" in script
+    assert "_wait_ready" in script
+    assert "429" in script and "跨实例限流" in script
+    assert "PostgresSaver 跨实例多轮记忆" in script

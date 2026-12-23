@@ -12,19 +12,27 @@ sys.path.insert(0, ROOT)
 
 TMP = tempfile.mkdtemp(prefix="tickemate-test-")
 
-os.environ.update(
-    {
-        "USE_LLM": "0",                      # 测试永远走离线兜底，不花钱、不断网也能跑
-        "SQLITE_PATH": os.path.join(TMP, "test.db"),
-        "CHROMA_DIR": os.path.join(TMP, "chroma"),
-        "LOG_DIR": os.path.join(TMP, "logs"),
-        "EMBEDDING_BACKEND": "keyword",      # 关键词检索零依赖，测试可复现
-        "KB_DIR": os.path.join(ROOT, "data", "kb"),
+# 集成测试（pytest -m integration）必须保留外部传入的真实 DATABASE_URL /
+# REDIS_URL / CHECKPOINTER=postgres / RATE_LIMIT_BACKEND=redis，不能被下面的
+# 单元测试隔离设置覆盖；只有默认单元测试才强制内存 checkpointer 与临时库。
+_m_expr = sys.argv[sys.argv.index("-m") + 1] if "-m" in sys.argv else ""
+_IS_INTEGRATION = "integration" in _m_expr and "not integration" not in _m_expr
+
+_test_env = {
+    "USE_LLM": "0",                      # 测试永远走离线兜底，不花钱、不断网也能跑
+    "SQLITE_PATH": os.path.join(TMP, "test.db"),
+    "CHROMA_DIR": os.path.join(TMP, "chroma"),
+    "LOG_DIR": os.path.join(TMP, "logs"),
+    "EMBEDDING_BACKEND": "keyword",      # 关键词检索零依赖，测试可复现
+    "KB_DIR": os.path.join(ROOT, "data", "kb"),
+    "AUTH_ENABLED": "0",
+}
+if not _IS_INTEGRATION:
+    _test_env.update({
         "CHECKPOINTER": "memory",
         "RATE_LIMIT_ENABLED": "0",   # 测试不打限流，限流行为用专门用例直接测 limiter
-        "AUTH_ENABLED": "0",
-    }
-)
+    })
+os.environ.update(_test_env)
 
 import pytest  # noqa: E402
 
