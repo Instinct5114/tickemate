@@ -10,8 +10,8 @@ ACTION="${1:-start}"
 
 case "$ACTION" in
   start)
-    echo "=== 启动开发同步模式（本地文件夹 <-> Docker 容器）==="
-    $COMPOSE up -d
+    echo "=== 启动开发同步模式（本地文件夹 <-> Docker 容器，构建含 PG/Redis 驱动的本地镜像）==="
+    $COMPOSE up -d --build
     echo "等待服务就绪..."
     for _ in $(seq 1 30); do
       if curl -sf -m 2 "$BASE_URL/health" >/dev/null 2>&1; then
@@ -29,12 +29,26 @@ case "$ACTION" in
     exit 1
     ;;
   update)
-    echo "=== 用 Git 同步工作目录（不解压、不重建容器）==="
+    echo "=== 用 Git 同步工作目录（不解压）==="
+    OLD_SHA="$(git rev-parse HEAD 2>/dev/null || true)"
     if ! git pull --ff-only; then
       echo "拉取失败。请按报错区分：" >&2
       echo "  1. 若出现 Could not connect to github.com / timeout：本机网络问题，检查代理后重试" >&2
       echo "  2. 若出现 local changes / diverged：先 git status 处理未提交改动或历史分叉" >&2
       exit 1
+    fi
+    NEED_BUILD=0
+    docker image inspect tickemate:dev >/dev/null 2>&1 || NEED_BUILD=1
+    NEW_SHA="$(git rev-parse HEAD 2>/dev/null || true)"
+    if [ -n "$OLD_SHA" ] && [ "$OLD_SHA" != "$NEW_SHA" ] \
+       && git diff --name-only "$OLD_SHA" "$NEW_SHA" | grep -qE 'Dockerfile|requirements|docker-compose'; then
+      NEED_BUILD=1
+    fi
+    if [ "$NEED_BUILD" = "1" ]; then
+      echo "=== 依赖或镜像有变化，重建本地镜像（含 PG/Redis 驱动）==="
+      $COMPOSE up -d --build
+    else
+      $COMPOSE up -d
     fi
     echo "=== 等待热重载 ==="
     for _ in $(seq 1 15); do

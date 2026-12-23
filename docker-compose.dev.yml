@@ -23,11 +23,19 @@ x-dev-watch: &dev-watch
 
 services:
   api:
+    # 开发模式固定用本地构建镜像（含 requirements-prod.txt 的 psycopg/redis 驱动）。
+    # 不覆盖 image 时会沿用 docker-compose.yml 的 GHCR latest —— 那是 CI 构建的旧镜像，
+    # 会导致「postgres/redis 容器 Healthy，但 api 仍降级 sqlite/memory」的假象。
+    image: ${DEV_IMAGE:-tickemate:dev}
     command: >-
       uvicorn src.api:app --host 0.0.0.0 --port 8000
       --reload --reload-dir /app/src
     environment:
       <<: *dev-watch
+      # dev 模式默认连本 compose 内的真实实例，不受 .env 里 127.0.0.1 影响
+      # （容器里 127.0.0.1 指向容器自己）。要接外部实例，覆盖 DEV_DATABASE_URL/DEV_REDIS_URL。
+      DATABASE_URL: ${DEV_DATABASE_URL:-postgresql://tickemate:tickemate@postgres:5432/tickemate}
+      REDIS_URL: ${DEV_REDIS_URL:-redis://redis:6379/0}
     volumes:
       - ./src:/app/src
       - ./ui:/app/ui
@@ -37,6 +45,7 @@ services:
       - ./eval:/app/eval
 
   ui:
+    image: ${DEV_IMAGE:-tickemate:dev}
     command: >-
       streamlit run ui/app.py --server.address 0.0.0.0
       --server.port 8501 --server.runOnSave true

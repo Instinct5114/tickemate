@@ -18,8 +18,8 @@ echo 用法: scripts\dev_sync.bat [start^|update^|reindex^|status^|stop]
 exit /b 1
 
 :start
-echo === 启动开发同步模式（本地文件夹 ^<^-> Docker 容器）===
-docker compose %COMPOSE% up -d
+echo === 启动开发同步模式（本地文件夹 ^<^-> Docker 容器，构建含 PG/Redis 驱动的本地镜像）===
+docker compose %COMPOSE% up -d --build
 if errorlevel 1 exit /b 1
 echo 等待服务就绪...
 for /L %%i in (1,1,30) do (
@@ -43,7 +43,8 @@ echo      本地改动提交推送：先 git add -A，再 git commit，再 git p
 exit /b 0
 
 :update
-echo === 用 Git 同步工作目录（不解压、不重建容器）===
+echo === 用 Git 同步工作目录（不解压）===
+for /f "delims=" %%i in ('git rev-parse HEAD') do set "OLD_SHA=%%i"
 git pull --ff-only
 if errorlevel 1 (
     echo 拉取失败。请按报错区分：
@@ -51,6 +52,19 @@ if errorlevel 1 (
     echo   2. 若出现 local changes / diverged：先执行 git status 处理未提交改动或历史分叉
     exit /b 1
 )
+set "NEED_BUILD=0"
+docker image inspect tickemate:dev >nul 2>nul
+if errorlevel 1 set "NEED_BUILD=1"
+if defined OLD_SHA (
+    for /f "delims=" %%f in ('git diff --name-only %OLD_SHA% HEAD ^| findstr /I /C:"Dockerfile" /C:"requirements" /C:"docker-compose"') do set "NEED_BUILD=1"
+)
+if "%NEED_BUILD%"=="1" (
+    echo === 依赖或镜像有变化，重建本地镜像（含 PG/Redis 驱动）===
+    docker compose %COMPOSE% up -d --build
+) else (
+    docker compose %COMPOSE% up -d
+)
+if errorlevel 1 exit /b 1
 echo === 等待热重载 ===
 curl -s -m 2 "%BASE_URL%/health" >nul 2>nul
 if not errorlevel 1 (

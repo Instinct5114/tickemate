@@ -61,11 +61,35 @@ def test_one_click_scripts_reference_dev_compose():
 
 
 def test_update_subcommand_syncs_via_git_pull_without_unzip():
-    """工作目录靠 Git 同步，不靠解压 zip、也不靠重新构建镜像。"""
+    """工作目录靠 Git 同步，不靠解压 zip；依赖/镜像有变化时自动重建。"""
     for name in ("dev_sync.bat", "dev_sync.sh"):
         script = (ROOT / "scripts" / name).read_text(encoding="utf-8")
         assert "update" in script
         assert "git pull --ff-only" in script
+
+
+def test_dev_mode_uses_local_image_not_stale_ghcr_latest():
+    """dev override 必须用本地镜像，否则 api 会跑不含 PG/Redis 驱动的旧 GHCR 镜像。"""
+    dev = _load("docker-compose.dev.yml")
+    for svc in ("api", "ui"):
+        assert "tickemate:dev" in dev["services"][svc]["image"]
+
+
+def test_dev_mode_dsn_points_to_compose_services():
+    """dev 模式容器内 DSN 必须指向 compose 服务名，不能继承 .env 里的 127.0.0.1。"""
+    dev = _load("docker-compose.dev.yml")
+    env = dev["services"]["api"]["environment"]
+    assert "@postgres:5432/" in env["DATABASE_URL"]
+    assert "redis://redis:6379/" in env["REDIS_URL"]
+
+
+def test_dev_sync_builds_local_image_on_start_and_dependency_changes():
+    """start 必构建本地镜像；update 仅在依赖/镜像变化时重建，避免旧镜像降级假象。"""
+    for name in ("dev_sync.bat", "dev_sync.sh"):
+        script = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+        assert "up -d --build" in script
+        assert "docker image inspect tickemate:dev" in script
+        assert "Dockerfile" in script and "requirements" in script
 
 
 def test_compose_starts_real_postgres_and_redis():
