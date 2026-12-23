@@ -1,0 +1,366 @@
+"""人工闭环（第④项）：转人工结构化 → 坐席队列 → 处置回流 → SLA/复盘统计。
+
+第①项解决了"反馈怎么沉淀成难例"，但转人工那一步是断的：
+- 交接单只有一句中文 reason，二线不知道是"没检索到"还是"证据没锚住"；
+- 转出去之后没有接单/处置/超时记录，SLA 全靠口头；
+- 人工最终怎么答的、有没有修正 AI、该不该进难例池，全靠客服手动再调 /feedback。
+
+本模块把这三段接起来：转人工即入队，处置即回流（自动写反馈 + 难例），
+每次状态变更都留审计流水。沿用 SQLite，不引入新组件。
+"""
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime, timezone
+from typing import Any, Optional
+
+from .config import settings
+from .db import get_conn, get_decision, save_feedback_with_context
+
+# 原因码 → (中文说明, SLA 分钟)。风险/身份类优先响应，政策咨询可放宽。
+REASON_POLICY: dict[str, tuple[str, int]] = {
+    "IDENTITY_UNVERIFIED": ("身份核验失败", 30),
+    "POLICY_RISK": ("风险承诺需人工", 30),
+    "EVIDENCE_UNANCHORED": ("证据锚定未通过", 60),
+    "REVIEW_REJECTED": ("审核打回超限", 60),
+    "LOW_CONFIDENCE": ("置信度不足", 120),
+    "NO_KB_HIT": ("知识库未覆盖", 120),
+    "CUSTOMER_REQUEST": ("客户主动要求", 120),
+    "UNKNOWN": ("其他原因", 120),
+}
+
+ACTIVE_STATUSES = ("pending", "claimed", "returned")
+ALL_STATUSES = ("pending", "claimed", "resolved", "returned")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS human_queue (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    decision_id   INTEGER,
+    ticket_id     TEXT NOT NULL,
+    query         TEXT,
+    category      TEXT,
+    reason_code   TEXT NOT NULL,
+    reason        TEXT,
+    evidence      TEXT,               -- 结构化依据：阈值/命中数/锚定失败项
+    ai_draft      TEXT,               -- 转人工时的草稿，用于对比人工改写幅度
+    status        TEXT NOT NULL DEFAULT 'pending',
+    assignee      TEXT,
+    note          TEXT,
+    resolution    TEXT,               -- 人工最终回复
+    adopted       INTEGER DEFAULT 1,  -- 是否采纳为 few-shot
+    feedback_id   INTEGER,
+    hard_case_id  INTEGER,
+    sla_minutes   INTEGER DEFAULT 120,
+    created_at    TEXT DEFAULT CURRENT_TIMESTAMP,
+    claimed_at    TEXT,
+    resolved_at   TEXT,
+    updated_at    TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_hq_decision ON human_queue(decision_id)
+    WHERE decision_id IS NOT NULL AND decision_id > 0;
+CREATE INDEX IF NOT EXISTS idx_hq_status ON human_queue(status, created_at);
+
+CREATE TABLE IF NOT EXISTS human_events (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    queue_id   INTEGER NOT NULL,
+    action     TEXT NOT NULL,         -- enqueue/claim/note/resolve/return/adopt
+    actor      TEXT,
+    detail     TEXT,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_he_queue ON human_events(queue_id, id);
+"""
+
+
+def init_human_loop(cur: sqlite3.Cursor) -> None:
+    """建表。由 db.init_db 调用，保证任何入口都具备人工闭环表。"""
+    cur.executescript(SCHEMA)
+
+
+# ------------------------------------------------------------------ 原因码分类
+
+def classify_handoff(state: dict) -> dict:
+    """把转人工的"为什么"变成可统计、可派单的结构化原因码 + 依据。
+
+    优先级从最具体的合规风险到最泛的兜底，保证二线先看该先看的问题。
+    不依赖 LLM 判断——这是确定性规则，不能让模型把"没依据"说成"置信度不足"。
+    """
+    conf = float(state.get("confidence", 1.0) or 0.0)
+    threshold = settings.confidence_threshold
+    hits = state.get("kb_hits") or []
+    missing = state.get("missing_info") or []
+    issues = state.get("review_issues") or []
+    evidence = state.get("evidence_report") or {}
+    review_round = int(state.get("review_round", 0) or 0)
+    evidence_lines: list[str] = []
+
+    code = ""
+    if any("身份核验" in str(m) for m in missing) or \
+       any("身份核验" in str(i) for i in issues):
+        code = "IDENTITY_UNVERIFIED"
+        evidence_lines.append("合规前置：身份核验未完成")
+    elif any(k in str(state.get("raw_text", "")) for k in ("保证赔", "必须赔", "赔偿", "投诉", "曝光")):
+        code = "POLICY_RISK"
+        evidence_lines.append("涉及赔付/投诉承诺，按岗位规范不得自行承诺")
+    elif not hits:
+        code = "NO_KB_HIT"
+        evidence_lines.append("知识库命中 0 条")
+    elif conf < threshold:
+        code = "LOW_CONFIDENCE"
+        evidence_lines.append(f"confidence={conf:.2f} < 阈值{threshold:.2f}")
+    elif isinstance(evidence, dict) and (evidence.get("unanchored") or evidence.get("passed") is False):
+        # 只有"有命中、有置信度却仍无依据"才算真正的证据锚定失败，
+        # 否则分类不清的追问会被误报成"AI 编造数字"，误导二线排查方向。
+        code = "EVIDENCE_UNANCHORED"
+        unanchored = evidence.get("unanchored") or []
+        evidence_lines.append(f"证据锚定未通过：{len(unanchored)} 项无依据" if unanchored
+                              else "证据锚定未通过")
+    elif issues and review_round > settings.max_review_round:
+        code = "REVIEW_REJECTED"
+        evidence_lines.append(f"审核打回 {review_round} 轮仍未通过：{'；'.join(map(str, issues[:2]))}")
+    else:
+        code = "UNKNOWN"
+        evidence_lines.append("未命中明确规则，按兜底转人工")
+
+    if hits:
+        evidence_lines.append(f"检索命中 {len(hits)} 条")
+    if missing:
+        evidence_lines.append("缺失信息：" + "、".join(map(str, missing[:3])))
+
+    label, sla = REASON_POLICY.get(code, REASON_POLICY["UNKNOWN"])
+    return {
+        "reason_code": code,
+        "reason": label,
+        "evidence": "；".join(evidence_lines),
+        "sla_minutes": sla,
+    }
+
+
+# ------------------------------------------------------------------ 时间 / SLA
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _parse_ts(ts: Optional[str]) -> Optional[datetime]:
+    if not ts:
+        return None
+    try:
+        return datetime.strptime(ts[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _sla_fields(row: dict) -> dict:
+    created = _parse_ts(row.get("created_at"))
+    resolved = _parse_ts(row.get("resolved_at"))
+    wait_min = round((_now() - created).total_seconds() / 60, 1) if created else 0.0
+    active = row.get("status") in ACTIVE_STATUSES
+    row["wait_minutes"] = wait_min
+    row["overdue"] = bool(active and wait_min > float(row.get("sla_minutes") or 120))
+    row["handle_minutes"] = (
+        round((resolved - created).total_seconds() / 60, 1) if (created and resolved) else None
+    )
+    return row
+
+
+def _log_event(cur: sqlite3.Cursor, queue_id: int, action: str,
+               actor: str = "", detail: str = "") -> None:
+    cur.execute(
+        "INSERT INTO human_events(queue_id, action, actor, detail) VALUES (?,?,?,?)",
+        (int(queue_id), action, actor or "", detail or ""),
+    )
+
+
+# ------------------------------------------------------------------ 队列操作
+
+def enqueue(
+    decision_id: int,
+    ticket_id: str,
+    query: str = "",
+    category: str = "",
+    reason_code: str = "",
+    reason: str = "",
+    evidence: str = "",
+    ai_draft: str = "",
+    sla_minutes: int | None = None,
+) -> int:
+    """转人工即入队。同 decision_id 幂等，重复调用不产生重复工单。"""
+    code = reason_code if reason_code in REASON_POLICY else "UNKNOWN"
+    label, default_sla = REASON_POLICY[code]
+    sla = int(sla_minutes or default_sla)
+    with get_conn() as conn:
+        if decision_id and decision_id > 0:
+            exists = conn.execute(
+                "SELECT id FROM human_queue WHERE decision_id=?", (decision_id,)
+            ).fetchone()
+            if exists:
+                return int(exists["id"])
+        cur = conn.execute(
+            "INSERT INTO human_queue(decision_id, ticket_id, query, category, reason_code,"
+            " reason, evidence, ai_draft, sla_minutes) VALUES (?,?,?,?,?,?,?,?,?)",
+            (decision_id or 0, ticket_id, query, category, code, reason or label,
+             evidence, ai_draft, sla),
+        )
+        qid = int(cur.lastrowid or 0)
+        _log_event(cur, qid, "enqueue", "system", f"{code}: {reason or label}")
+        return qid
+
+
+def get_queue_item(queue_id: int) -> dict | None:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM human_queue WHERE id=?", (queue_id,)).fetchone()
+        if not row:
+            return None
+        events = conn.execute(
+            "SELECT action, actor, detail, created_at FROM human_events"
+            " WHERE queue_id=? ORDER BY id", (queue_id,)
+        ).fetchall()
+    item = _sla_fields(dict(row))
+    item["events"] = [dict(e) for e in events]
+    return item
+
+
+def list_queue(status: Optional[str] = None, assignee: Optional[str] = None,
+               overdue: Optional[bool] = None, limit: int = 100) -> list[dict]:
+    clauses, params = [], []
+    if status:
+        if status not in ALL_STATUSES:
+            raise ValueError(f"未知状态: {status}")
+        clauses.append("status=?")
+        params.append(status)
+    if assignee:
+        clauses.append("assignee=?")
+        params.append(assignee)
+    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    params.append(limit)
+    with get_conn() as conn:
+        rows = conn.execute(
+            f"SELECT * FROM human_queue {where} ORDER BY id DESC LIMIT ?", params
+        ).fetchall()
+    items = [_sla_fields(dict(r)) for r in rows]
+    if overdue is not None:
+        items = [i for i in items if i["overdue"] is overdue]
+    return items
+
+
+def _require_status(cur: sqlite3.Cursor, queue_id: int, allowed: tuple[str, ...]) -> dict:
+    row = cur.execute("SELECT * FROM human_queue WHERE id=?", (queue_id,)).fetchone()
+    if not row:
+        raise KeyError("人工工单不存在")
+    if row["status"] not in allowed:
+        raise ValueError(f"当前状态 {row['status']} 不允许该操作，需要: {'/'.join(allowed)}")
+    return dict(row)
+
+
+def claim(queue_id: int, assignee: str = "") -> dict:
+    """坐席接单：pending/returned → claimed。"""
+    if not assignee.strip():
+        raise ValueError("接单必须指定坐席 assignee")
+    with get_conn() as conn:
+        _require_status(conn, queue_id, ("pending", "returned"))
+        conn.execute(
+            "UPDATE human_queue SET status='claimed', assignee=?, claimed_at=CURRENT_TIMESTAMP,"
+            " updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (assignee.strip(), queue_id),
+        )
+        _log_event(conn, queue_id, "claim", assignee.strip(), "坐席接单")
+    return get_queue_item(queue_id)  # type: ignore[return-value]
+
+
+def add_note(queue_id: int, note: str, actor: str = "") -> dict:
+    """追加处置备注，不改动工单状态。"""
+    if not note.strip():
+        raise ValueError("备注不能为空")
+    with get_conn() as conn:
+        row = _require_status(conn, queue_id, ALL_STATUSES)
+        merged = (row.get("note") or "")
+        merged = (merged + "\n" if merged else "") + note.strip()
+        conn.execute(
+            "UPDATE human_queue SET note=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (merged, queue_id),
+        )
+        _log_event(conn, queue_id, "note", actor, note.strip())
+    return get_queue_item(queue_id)  # type: ignore[return-value]
+
+
+def resolve(queue_id: int, resolution: str, actor: str = "",
+            adopted: bool = True, to_hard_case: bool = True) -> dict:
+    """坐席结单，并**自动回流**到第①项反馈闭环 + 难例池。
+
+    这一步是"人工闭环"与"评测闭环"的接口：人工最终回复与 AI 草稿对比，
+    算 edit_ratio、关联决策快照，命中规则即沉淀难例，供回归脚本消费。
+    不需要客服再手工调一次 /feedback。
+    """
+    if not resolution.strip():
+        raise ValueError("结单必须填写最终回复 resolution")
+    with get_conn() as conn:
+        row = _require_status(conn, queue_id, ("pending", "claimed", "returned"))
+        conn.execute(
+            "UPDATE human_queue SET status='resolved', resolution=?, adopted=?,"
+            " resolved_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (resolution.strip(), int(adopted), queue_id),
+        )
+        _log_event(conn, queue_id, "resolve", actor, "结单并回流反馈")
+        decision_id = row.get("decision_id") or 0
+
+    feedback_id, hard_case_id = 0, 0
+    if decision_id and decision_id > 0:
+        # 只有决策快照存在时才回流，避免无上下文的脏反馈污染 few-shot
+        if get_decision(decision_id):
+            res = save_feedback_with_context(
+                ticket_id=row["ticket_id"],
+                ai_draft=row.get("ai_draft") or "",
+                human_reply=resolution.strip(),
+                category=row.get("category") or "",
+                adopted=adopted,
+                decision_id=decision_id,
+                query=row.get("query") or "",
+            )
+            feedback_id = res["feedback_id"]
+            hard_case_id = res["hard_case_id"] if to_hard_case else 0
+            if not to_hard_case and hard_case_id:
+                from .db import resolve_hard_case
+                resolve_hard_case(hard_case_id, True)
+                hard_case_id = 0
+            with get_conn() as conn:
+                conn.execute(
+                    "UPDATE human_queue SET feedback_id=?, hard_case_id=?,"
+                    " updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                    (feedback_id, hard_case_id, queue_id),
+                )
+    return get_queue_item(queue_id)  # type: ignore[return-value]
+
+
+def return_to_ai(queue_id: int, actor: str = "", reason: str = "") -> dict:
+    """退回待重跑（不自动重跑，避免无人兜底时无限循环）。"""
+    with get_conn() as conn:
+        _require_status(conn, queue_id, ("pending", "claimed"))
+        conn.execute(
+            "UPDATE human_queue SET status='returned', updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (queue_id,),
+        )
+        _log_event(conn, queue_id, "return", actor, reason or "退回待重跑")
+    return get_queue_item(queue_id)  # type: ignore[return-value]
+
+
+def queue_stats() -> dict:
+    """人工闭环看板：队列状态、超时、原因码分布、平均处置时长、回流数。"""
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM human_queue").fetchall()
+    items = [_sla_fields(dict(r)) for r in rows]
+    by_status = {s: sum(1 for i in items if i["status"] == s) for s in ALL_STATUSES}
+    by_reason: dict[str, int] = {}
+    for i in items:
+        by_reason[i["reason_code"]] = by_reason.get(i["reason_code"], 0) + 1
+    handles = [i["handle_minutes"] for i in items if i["handle_minutes"] is not None]
+    return {
+        "total": len(items),
+        "by_status": by_status,
+        "open": sum(by_status[s] for s in ACTIVE_STATUSES),
+        "overdue": sum(1 for i in items if i["overdue"]),
+        "by_reason": by_reason,
+        "avg_handle_minutes": round(sum(handles) / len(handles), 1) if handles else 0.0,
+        "feedback_linked": sum(1 for i in items if i.get("feedback_id")),
+        "hard_cases_linked": sum(1 for i in items if i.get("hard_case_id")),
+    }

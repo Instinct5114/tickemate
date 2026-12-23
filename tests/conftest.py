@@ -46,11 +46,11 @@ def _clear_draft_cache():
 
 
 def pytest_terminal_summary(terminalreporter, exitstatus, config):
-    """结尾汇总 skip 原因，避免"107 passed 1 skipped"让人误以为坏了。
+    """结尾汇总 skip 原因，避免"xxx passed 1 skipped"让人误以为坏了。
 
     特别是 test_mcp.py 模块级 importorskip：没装 mcp 时会跳过 3 项，
-    pytest 只显示 1 个 skipped 占位，数字对不上 README 的 110 会让人困惑。
-    这里显式打印"缺哪个可选依赖、装什么能恢复"，把预期行为讲清楚。
+    pytest 只显示 1 个 skipped 占位。这里动态打印实际通过数、缺哪个可选依赖、
+    装什么能恢复，不写死总数以免版本升级后提示过时。
     """
     skipped = terminalreporter.stats.get("skipped", [])
     if not skipped:
@@ -67,7 +67,9 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
         if "mcp" in rep.nodeid:
             missing_optional = True
     if missing_optional:
+        passed = len(terminalreporter.stats.get("passed", []))
         terminalreporter.write_line(
             "  提示：test_mcp.py 因缺 mcp 整模块跳过（pytest 记为 1 个 skipped，"
-            "实际跳过 3 项）。运行 pip install -r requirements-full.txt 恢复 110 passed。"
+            f"实际跳过 3 项）；当前 {passed} passed。"
+            f"运行 pip install -r requirements-full.txt 可恢复全部 {passed + 3} 项通过。"
         )

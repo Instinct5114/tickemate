@@ -73,6 +73,9 @@ class Handoff(BaseModel):
     """转人工交接单。"""
     queue: str = "客服二线"
     reason: str
+    reason_code: str = "UNKNOWN"   # 结构化原因码，供坐席队列统计（第④项）
+    evidence: str = ""             # 判定依据：阈值/命中数/锚定失败项
+    sla_minutes: int = 120
     missing_info: list[str] = Field(default_factory=list)
     sla: str = "2 小时内响应"
     suggested_opening: str = ""  # 建议开场话术，UI 转人工卡片展示用

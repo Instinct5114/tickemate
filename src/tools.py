@@ -75,21 +75,30 @@ def get_ticket_stats(days: int = 7) -> str:
 
 
 def escalate_to_human(ticket_id: str, reason: str,
-                      missing_info: Optional[list] = None) -> dict:
+                      missing_info: Optional[list] = None,
+                      reason_code: str = "", evidence: str = "",
+                      sla_minutes: Optional[int] = None) -> dict:
     """转人工交接单。
 
     注意：这是图里的一个节点，不注册为工具。
     让"该转就转"成为默认行为，比让模型硬答更符合企业场景。
+    第④项：补上结构化原因码、判定依据与分级 SLA，让二线不用重问客户。
     """
+    sla_min = int(sla_minutes or 120)
+    sla_text = f"{sla_min} 分钟内响应" if sla_min < 60 else f"{sla_min // 60} 小时内响应"
     return {
         "queue": "客服二线",
         "reason": reason,
+        "reason_code": reason_code or "UNKNOWN",
+        "evidence": evidence,
+        "sla_minutes": sla_min,
         "missing_info": missing_info or [],
-        "sla": "2 小时内响应",
+        "sla": sla_text,
         "ticket_id": ticket_id,
         "suggested_opening": (
             "您好，您反馈的问题已转交专人处理，"
-            f"我们会在 2 小时内主动联系您。需要您先补充：{'、'.join(missing_info or []) or '无'}"
+            f"我们会在 {sla_text.replace('响应', '主动联系您')}。需要您先补充："
+            f"{'、'.join(missing_info or []) or '无'}"
         ),
     }
 

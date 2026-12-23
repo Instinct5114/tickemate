@@ -612,16 +612,24 @@ def escalate_node(state: dict) -> dict:
     """转人工：正常终点，不是异常兜底。
 
     交接单要写清楚"为什么转"和"还缺什么"，让二线不用重新问一遍客户。
+    第④项：原因码与依据由确定性规则生成，并带分级 SLA，供人工队列直接派单。
     """
+    from .human_loop import classify_handoff
+
     tid = state.get("ticket_id", "")
-    reason = "置信度不足" if state.get("confidence", 1.0) < settings.confidence_threshold \
-        else "知识库未覆盖"
-    handoff = escalate_to_human(tid, reason, state.get("missing_info", []))
+    info = classify_handoff(state)
+    reason = info["reason"]
+    handoff = escalate_to_human(
+        tid, reason, state.get("missing_info", []),
+        reason_code=info["reason_code"], evidence=info["evidence"],
+        sla_minutes=info["sla_minutes"],
+    )
     save_ticket(tid, state.get("raw_text", ""), state.get("category", ""),
                 state.get("confidence", 0.0), True)
-    trace_event(tid, "escalate", reason=reason)
+    trace_event(tid, "escalate", reason=reason,
+                reason_code=info["reason_code"], evidence=info["evidence"])
     return {"handoff": handoff,
-            "trace": state.get("trace", []) + [f"转人工：{reason}"]}
+            "trace": state.get("trace", []) + [f"转人工：{reason}（{info['reason_code']}）"]}
 
 
 def clarify_node(state: dict) -> dict:

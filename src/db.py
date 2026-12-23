@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS decisions (
     draft_reply   TEXT,
     need_human    INTEGER DEFAULT 0,
     handoff_reason TEXT,
+    handoff_reason_code TEXT,         -- 结构化转人工原因码（第④项）
     model         TEXT,               -- 生成模型名（deepseek-chat / offline）
     git_sha       TEXT,               -- 决策发生在哪个构建版本
     prompt_version TEXT,              -- 当时用的 prompt 版本（第⑨项会写真实值）
@@ -269,14 +270,21 @@ def init_db(reset: bool = False) -> None:
     with get_conn() as conn:
         cur = conn.cursor()
         if reset:
-            for t in ("hard_cases", "decisions", "feedback", "tickets", "customers", "orders"):
+            for t in ("human_events", "human_queue", "hard_cases", "decisions",
+                      "feedback", "tickets", "customers", "orders"):
                 cur.execute(f"DROP TABLE IF EXISTS {t}")
         cur.executescript(SCHEMA)
         # 知识库注册表建表（第②项）。放在这里而非单独入口，保证任何
         # init_db 调用方都自动具备注册表，不会出现"表不存在"的竞态。
         from .kb_registry import init_kb_registry
         init_kb_registry(cur)
+        # 人工闭环建表（第④项）
+        from .human_loop import init_human_loop
+        init_human_loop(cur)
         # 轻量迁移：旧库可能没有下列列，补上（幂等）
+        dec_cols = {r["name"] for r in cur.execute("PRAGMA table_info(decisions)").fetchall()}
+        if "handoff_reason_code" not in dec_cols:
+            cur.execute("ALTER TABLE decisions ADD COLUMN handoff_reason_code TEXT")
         fb_cols = {r["name"] for r in cur.execute("PRAGMA table_info(feedback)").fetchall()}
         for col, ddl in (
             ("adopted", "ALTER TABLE feedback ADD COLUMN adopted INTEGER DEFAULT 1"),
@@ -428,6 +436,7 @@ def save_decision(
     draft_reply: str = "",
     need_human: bool = False,
     handoff_reason: str = "",
+    handoff_reason_code: str = "",
     model: str = "",
     git_sha: str = "",
     prompt_version: str = "",
@@ -438,10 +447,12 @@ def save_decision(
             cur = conn.execute(
                 "INSERT INTO decisions(ticket_id, query, category, confidence,"
                 " assigned_expert, kb_sources, draft_reply, need_human, handoff_reason,"
-                " model, git_sha, prompt_version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                " handoff_reason_code, model, git_sha, prompt_version)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (ticket_id, query, category, confidence, assigned_expert,
                  _json.dumps(kb_sources or [], ensure_ascii=False), draft_reply,
-                 int(need_human), handoff_reason, model, git_sha, prompt_version),
+                 int(need_human), handoff_reason, handoff_reason_code,
+                 model, git_sha, prompt_version),
             )
             return int(cur.lastrowid or 0)
     except Exception:  # noqa: BLE001 - 快照写入失败不该让工单处理失败

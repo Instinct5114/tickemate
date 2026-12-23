@@ -25,6 +25,8 @@ from .db import (add_hard_case, feedback_stats, feedback_stats_by_version,
                  mark_adopted, resolve_hard_case, save_feedback,
                  save_feedback_with_context, ticket_stats)
 from .graph import run_ticket
+from .human_loop import (REASON_POLICY, add_note, claim, get_queue_item,
+                         list_queue, queue_stats, resolve, return_to_ai)
 from .kb_registry import (archive, audit_log, delete_entry, detect_conflicts,
                           list_entries, publish, upsert_entry)
 from .logging_conf import fallback_counts, read_trace, setup_logging
@@ -257,6 +259,88 @@ def resolve_hard_case_api(case_id: int, resolved: bool = True,
     if not ok:
         raise HTTPException(status_code=404, detail="难例不存在")
     return {"ok": True, "case_id": case_id, "resolved": resolved}
+
+
+# ---------------------------------------------------------------- 人工闭环（第④项）
+
+@app.get("/human/reason-codes")
+def human_reason_codes() -> dict:
+    """原因码字典与分级 SLA 分钟数——前端派单/坐席培训用。"""
+    return {"codes": {k: {"label": v[0], "sla_minutes": v[1]}
+                      for k, v in REASON_POLICY.items()}}
+
+
+@app.get("/human/queue")
+def human_queue_list(status: Optional[str] = None, assignee: Optional[str] = None,
+                     overdue: Optional[bool] = None, limit: int = 100) -> dict:
+    """坐席队列：支持按状态/坐席/是否超时过滤，每项附带 wait_minutes 与 overdue。"""
+    try:
+        items = list_queue(status, assignee, overdue, limit)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"stats": queue_stats(), "items": items}
+
+
+@app.get("/human/queue/{queue_id}")
+def human_queue_detail(queue_id: int) -> dict:
+    """单条人工工单详情，含完整状态变更流水。"""
+    item = get_queue_item(queue_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="人工工单不存在")
+    return item
+
+
+@app.post("/human/queue/{queue_id}/claim")
+def human_claim(queue_id: int, assignee: str, _=Depends(guard)) -> dict:
+    """坐席接单：pending/returned → claimed。"""
+    try:
+        return {"ok": True, "item": claim(queue_id, assignee)}
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/human/queue/{queue_id}/note")
+def human_note(queue_id: int, note: str, actor: str = "", _=Depends(guard)) -> dict:
+    """追加处置备注，不改变工单状态。"""
+    try:
+        return {"ok": True, "item": add_note(queue_id, note, actor)}
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/human/queue/{queue_id}/resolve")
+def human_resolve(queue_id: int, resolution: str, actor: str = "",
+                  adopted: bool = True, to_hard_case: bool = True,
+                  _=Depends(guard)) -> dict:
+    """结单并自动回流：写反馈、算改写幅度、按规则沉淀难例，无需再手工调 /feedback。"""
+    try:
+        return {"ok": True, "item": resolve(queue_id, resolution, actor, adopted, to_hard_case)}
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/human/queue/{queue_id}/return")
+def human_return(queue_id: int, actor: str = "", reason: str = "",
+                 _=Depends(guard)) -> dict:
+    """退回待重跑（不自动重跑，避免无人兜底时无限循环）。"""
+    try:
+        return {"ok": True, "item": return_to_ai(queue_id, actor, reason)}
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/human/stats")
+def human_stats() -> dict:
+    """人工闭环看板：待办/超时/原因码分布/平均处置时长/回流数。"""
+    return queue_stats()
 
 
 # ---------------------------------------------------------------- KB 工程化（第②项）

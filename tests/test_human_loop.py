@@ -1,0 +1,244 @@
+"""人工闭环测试（第④项）：原因码 / SLA / 队列状态机 / 处置回流 / API 端到端。"""
+from __future__ import annotations
+
+import pytest
+
+
+@pytest.fixture
+def tmp_db(tmp_path, monkeypatch):
+    from src import config
+    db = tmp_path / "human.db"
+    monkeypatch.setattr(config.settings, "sqlite_path", str(db))
+    from src import db as dbmod
+    dbmod.init_db()
+    return dbmod
+
+
+def _make_decision(db, query="退款多久到账", need_human=True, code="LOW_CONFIDENCE"):
+    return db.save_decision(
+        ticket_id="T-H1", query=query, category="退款售后", confidence=0.42,
+        draft_reply="您好，我将为您登记催件。", need_human=need_human,
+        handoff_reason="置信度不足", handoff_reason_code=code,
+        git_sha="abc1234",
+    )
+
+
+# ------------------------------------------------------------------ 原因码
+
+def test_classify_handoff_reasons():
+    from src.human_loop import classify_handoff
+
+    assert classify_handoff({"missing_info": ["注册手机号后四位（身份核验）"],
+                             "kb_hits": [], "confidence": 0.1})["reason_code"] == "IDENTITY_UNVERIFIED"
+    assert classify_handoff({"raw_text": "不赔我钱我就投诉曝光", "kb_hits": []})["reason_code"] == "POLICY_RISK"
+    assert classify_handoff({"evidence_report": {"passed": False, "unanchored": ["2 小时内答复"]},
+                             "kb_hits": [{"source": "x"}], "confidence": 0.9})["reason_code"] == "EVIDENCE_UNANCHORED"
+    assert classify_handoff({"review_issues": ["承诺无依据"], "review_round": 2,
+                             "kb_hits": [{"source": "x"}], "confidence": 0.9})["reason_code"] == "REVIEW_REJECTED"
+    assert classify_handoff({"kb_hits": [], "confidence": 0.9})["reason_code"] == "NO_KB_HIT"
+    assert classify_handoff({"kb_hits": [{"source": "x"}], "confidence": 0.3})["reason_code"] == "LOW_CONFIDENCE"
+    assert classify_handoff({"kb_hits": [{"source": "x"}], "confidence": 0.9})["reason_code"] == "UNKNOWN"
+
+
+def test_classify_handoff_evidence_and_sla():
+    from src.human_loop import classify_handoff
+
+    info = classify_handoff({"kb_hits": [{"source": "a"}, {"source": "b"}],
+                             "confidence": 0.42, "missing_info": ["订单号"]})
+    assert "confidence=0.42" in info["evidence"]
+    assert "检索命中 2 条" in info["evidence"]
+    assert "订单号" in info["evidence"]
+    assert info["sla_minutes"] == 120
+
+    risk = classify_handoff({"raw_text": "必须赔我 500 元", "kb_hits": [], "confidence": 0.9})
+    assert risk["sla_minutes"] == 30
+
+
+# ------------------------------------------------------------------ 队列状态机
+
+def test_enqueue_idempotent(tmp_db):
+    from src import human_loop as hl
+
+    did = _make_decision(tmp_db)
+    q1 = hl.enqueue(did, "T-H1", "退款多久到账", "退款售后", "LOW_CONFIDENCE")
+    q2 = hl.enqueue(did, "T-H1", "退款多久到账", "退款售后", "LOW_CONFIDENCE")
+    assert q1 == q2
+    assert len(hl.list_queue()) == 1
+    assert hl.get_queue_item(q1)["reason_code"] == "LOW_CONFIDENCE"
+    assert hl.get_queue_item(q1)["events"][0]["action"] == "enqueue"
+
+
+def test_claim_note_resolve_flow_and_feedback_reflow(tmp_db):
+    from src import human_loop as hl
+
+    did = _make_decision(tmp_db)
+    qid = hl.enqueue(did, "T-H1", "退款多久到账", "退款售后",
+                     "LOW_CONFIDENCE", ai_draft="您好，我将为您登记催件。")
+
+    item = hl.claim(qid, "坐席A")
+    assert item["status"] == "claimed" and item["assignee"] == "坐席A"
+    assert item["claimed_at"]
+
+    item = hl.add_note(qid, "已联系财务核对", "坐席A")
+    assert "已联系财务核对" in item["note"]
+
+    final = "退款通常在 1-3 个工作日原路退回，我已为您加急核实到账进度。"
+    item = hl.resolve(qid, final, "坐席A")
+    assert item["status"] == "resolved"
+    assert item["resolution"] == final
+    assert item["feedback_id"] > 0, "结单必须自动写反馈"
+    assert item["hard_case_id"] > 0, "大幅改写应自动沉淀难例"
+    assert item["handle_minutes"] is not None
+    assert [e["action"] for e in item["events"]] == ["enqueue", "claim", "note", "resolve"]
+
+    with tmp_db.get_conn() as conn:
+        fb = dict(conn.execute("SELECT * FROM feedback ORDER BY id DESC LIMIT 1").fetchone())
+    assert fb["human_reply"] == final
+    assert fb["edit_ratio"] > 0.35
+    assert fb["decision_id"] == did
+    cases = tmp_db.list_hard_cases()
+    assert any(c["ticket_id"] == "T-H1" and "escalated" in c["reason"] for c in cases)
+
+
+def test_resolve_can_skip_hard_case(tmp_db):
+    from src import human_loop as hl
+
+    did = _make_decision(tmp_db, query="退款多久到账")
+    qid = hl.enqueue(did, "T-H1", "退款多久到账", "退款售后",
+                     "LOW_CONFIDENCE", ai_draft="您好，我将为您登记催件。")
+    item = hl.resolve(qid, "完全不同的一句人工答复，用于触发改写规则", "坐席B",
+                      to_hard_case=False)
+    assert item["feedback_id"] > 0
+    assert item["hard_case_id"] == 0
+
+
+def test_return_and_reclaim(tmp_db):
+    from src import human_loop as hl
+
+    qid = hl.enqueue(0, "T-H2", "乱序问题", "其他", "UNKNOWN")
+    assert hl.claim(qid, "坐席A")["status"] == "claimed"
+    assert hl.return_to_ai(qid, "坐席A", "信息不足")["status"] == "returned"
+    assert hl.claim(qid, "坐席B")["assignee"] == "坐席B"
+
+
+def test_invalid_state_transitions(tmp_db):
+    from src import human_loop as hl
+
+    qid = hl.enqueue(0, "T-H3", "测试", "", "UNKNOWN")
+    with pytest.raises(ValueError):
+        hl.claim(qid, "")
+    with pytest.raises(ValueError):
+        hl.add_note(qid, "  ")
+    with pytest.raises(ValueError):
+        hl.resolve(qid, "  ")
+    with pytest.raises(KeyError):
+        hl.claim(99999, "坐席A")
+    with pytest.raises(ValueError):
+        hl.list_queue(status="bogus")
+
+
+def test_sla_overdue_detection(tmp_db):
+    from src import human_loop as hl
+
+    qid = hl.enqueue(0, "T-H4", "投诉", "", "POLICY_RISK", sla_minutes=30)
+    with tmp_db.get_conn() as conn:
+        conn.execute("UPDATE human_queue SET created_at=datetime('now','-60 minutes') WHERE id=?",
+                     (qid,))
+    item = hl.get_queue_item(qid)
+    assert item["overdue"] is True
+    assert item["wait_minutes"] >= 59
+    assert hl.queue_stats()["overdue"] == 1
+    assert hl.list_queue(overdue=True)[0]["id"] == qid
+    assert hl.list_queue(overdue=False) == []
+    # 结单后不再算超时
+    hl.resolve(qid, "已人工致电客户并登记赔付流程", "坐席C")
+    assert hl.get_queue_item(qid)["overdue"] is False
+    assert hl.queue_stats()["overdue"] == 0
+
+
+def test_stats_by_reason(tmp_db):
+    from src import human_loop as hl
+
+    q1 = hl.enqueue(0, "T-1", "a", "", "POLICY_RISK")
+    hl.enqueue(0, "T-2", "b", "", "LOW_CONFIDENCE")
+    hl.resolve(q1, "人工处理结果", "坐席A", to_hard_case=False)
+    st = hl.queue_stats()
+    assert st["total"] == 2
+    assert st["by_status"]["resolved"] == 1
+    assert st["by_status"]["pending"] == 1
+    assert st["open"] == 1
+    assert st["by_reason"]["POLICY_RISK"] == 1
+    assert st["avg_handle_minutes"] >= 0
+    assert st["feedback_linked"] == 0  # 无 decision_id 不回流，防止脏反馈
+
+
+# ------------------------------------------------------------------ API 端到端
+
+def test_human_api_end_to_end(tmp_db):
+    from fastapi.testclient import TestClient
+    from src.api import app
+
+    did = _make_decision(tmp_db)
+    with TestClient(app) as client:
+        codes = client.get("/human/reason-codes").json()["codes"]
+        assert codes["POLICY_RISK"]["sla_minutes"] == 30
+
+        # 队列由转人工自动入队；这里直接构造一条关联决策快照的队项
+        from src.human_loop import enqueue
+        qid = enqueue(did, "T-H1", "退款多久到账", "退款售后",
+                      "LOW_CONFIDENCE", ai_draft="您好，我将为您登记催件。")
+
+        r = client.get("/human/queue", params={"status": "pending"})
+        assert r.status_code == 200
+        assert any(i["id"] == qid for i in r.json()["items"])
+
+        assert client.post(f"/human/queue/{qid}/claim",
+                           params={"assignee": "坐席小李"}).status_code == 200
+        assert client.post(f"/human/queue/{qid}/note",
+                           params={"note": "已查订单", "actor": "坐席小李"}).status_code == 200
+        r = client.post(f"/human/queue/{qid}/resolve",
+                        params={"resolution": "已为您核实，退款 1-3 个工作日到账，无需重复申请。",
+                                "actor": "坐席小李"})
+        assert r.status_code == 200
+        assert r.json()["item"]["feedback_id"] > 0
+
+        detail = client.get(f"/human/queue/{qid}").json()
+        assert detail["status"] == "resolved"
+        assert len(detail["events"]) == 4
+        assert client.get("/human/stats").json()["by_status"]["resolved"] == 1
+
+        # 非法状态返回 400、不存在返回 404
+        assert client.post(f"/human/queue/{qid}/claim",
+                           params={"assignee": "谁"}).status_code == 400
+        assert client.post("/human/queue/99999/claim",
+                           params={"assignee": "谁"}).status_code == 404
+        assert client.get("/human/queue", params={"status": "bad"}).status_code == 400
+
+
+def test_escalate_node_produces_structured_handoff():
+    from src.nodes import escalate_node
+
+    out = escalate_node({
+        "ticket_id": "T-9", "raw_text": "你们必须赔我钱不然投诉",
+        "confidence": 0.95, "kb_hits": [{"source": "x"}],
+        "missing_info": [], "review_issues": [], "review_round": 0,
+        "trace": [],
+    })
+    h = out["handoff"]
+    assert h["reason_code"] == "POLICY_RISK"
+    assert h["sla_minutes"] == 30
+    assert "赔付" in h["evidence"] or "投诉" in h["evidence"]
+    assert "POLICY_RISK" in out["trace"][-1]
+
+
+def test_run_ticket_escalation_auto_enqueues(tmp_db):
+    from src.graph import run_ticket
+    from src.human_loop import list_queue
+
+    out = run_ticket("T-AUTO", "有个问题")
+    assert out.need_human is True
+    assert out.handoff is not None
+    assert out.handoff.reason_code
+    items = list_queue()
+    assert any(i["ticket_id"] == "T-AUTO" and i["decision_id"] == out.decision_id
+               for i in items)

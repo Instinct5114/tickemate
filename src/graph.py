@@ -284,12 +284,33 @@ def run_ticket(
             draft_reply=draft,
             need_human=bool(result.get("need_human")),
             handoff_reason=(result.get("handoff") or {}).get("reason", ""),
+            handoff_reason_code=(result.get("handoff") or {}).get("reason_code", ""),
             model=settings.model if settings.use_llm else "offline",
             git_sha=os.getenv("GIT_SHA", "dev"),
             prompt_version=os.getenv("PROMPT_VERSION", ""),
         )
     except Exception:  # noqa: BLE001 - 埋点失败绝不影响工单返回
         pass
+
+    # 3.6) 转人工自动入坐席队列（第④项）：与决策快照靠 decision_id 关联，
+    #      结单时据此自动回流反馈/难例池。幂等、失败不影响工单返回。
+    if result.get("need_human"):
+        try:
+            from .human_loop import enqueue
+            h = result.get("handoff") or {}
+            enqueue(
+                decision_id=decision_id,
+                ticket_id=ticket_id,
+                query=content,
+                category=result.get("category", ""),
+                reason_code=h.get("reason_code", ""),
+                reason=h.get("reason", ""),
+                evidence=h.get("evidence", ""),
+                ai_draft=draft,
+                sla_minutes=h.get("sla_minutes"),
+            )
+        except Exception:  # noqa: BLE001
+            pass
 
     customer_info = None
     if customer_id:
