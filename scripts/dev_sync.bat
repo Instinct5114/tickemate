@@ -19,8 +19,13 @@ exit /b 1
 
 :start
 echo === 启动开发同步模式（本地文件夹 ^<^-> Docker 容器，构建含 PG/Redis 驱动的本地镜像）===
-docker compose %COMPOSE% up -d --build
-if errorlevel 1 exit /b 1
+REM 分两步：先 build 再 up。用 up --build 时 Compose 会先尝试把 tickemate:dev
+REM 解析成 docker.io/library/tickemate:dev 去远端查 manifest，网络不通就报
+REM failed to resolve reference，即使后面构建成功也留下一行吓人的 Error。
+docker compose %COMPOSE% build
+if errorlevel 1 goto :up_failed
+docker compose %COMPOSE% up -d
+if errorlevel 1 goto :up_failed
 echo 等待服务就绪...
 for /L %%i in (1,1,30) do (
     curl -s -m 2 "%BASE_URL%/health" >nul 2>nul
@@ -28,6 +33,12 @@ for /L %%i in (1,1,30) do (
     timeout /t 2 /nobreak >nul
 )
 echo 警告：60 秒内未就绪，执行 docker compose %COMPOSE% logs api 查看原因
+exit /b 1
+
+:up_failed
+echo [错误] 容器启动或健康检查未通过，下面是 api 最近日志：
+docker compose %COMPOSE% logs --tail 80 api
+echo 排查：docker compose %COMPOSE% ps 看状态，确认 postgres/redis 为 Healthy
 exit /b 1
 
 :ready
@@ -44,6 +55,7 @@ exit /b 0
 
 :update
 echo === 用 Git 同步工作目录（不解压）===
+set "OLD_SHA="
 for /f "delims=" %%i in ('git rev-parse HEAD') do set "OLD_SHA=%%i"
 git pull --ff-only
 if errorlevel 1 (
@@ -55,16 +67,19 @@ if errorlevel 1 (
 set "NEED_BUILD=0"
 docker image inspect tickemate:dev >nul 2>nul
 if errorlevel 1 set "NEED_BUILD=1"
-if defined OLD_SHA (
-    for /f "delims=" %%f in ('git diff --name-only %OLD_SHA% HEAD ^| findstr /I /C:"Dockerfile" /C:"requirements" /C:"docker-compose"') do set "NEED_BUILD=1"
-)
+REM for /f 的 in 单引号括号绝不能放进 if 的圆括号块里，cmd 会把那个右括号
+REM 当命令执行，报 is not recognized as an internal or external command。
+REM 所以这里用 goto 跳过，而不是用括号包起来。
+if not defined OLD_SHA goto :after_diff
+for /f "delims=" %%f in ('git diff --name-only %OLD_SHA% HEAD ^| findstr /I /C:"Dockerfile" /C:"requirements" /C:"docker-compose"') do set "NEED_BUILD=1"
+:after_diff
 if "%NEED_BUILD%"=="1" (
-    echo === 依赖或镜像有变化，重建本地镜像（含 PG/Redis 驱动）===
-    docker compose %COMPOSE% up -d --build
-) else (
-    docker compose %COMPOSE% up -d
+    echo === 依赖或镜像有变化，重建本地镜像 ===
+    docker compose %COMPOSE% build
+    if errorlevel 1 goto :up_failed
 )
-if errorlevel 1 exit /b 1
+docker compose %COMPOSE% up -d
+if errorlevel 1 goto :up_failed
 echo === 等待热重载 ===
 curl -s -m 2 "%BASE_URL%/health" >nul 2>nul
 if not errorlevel 1 (

@@ -36,6 +36,18 @@ services:
       # （容器里 127.0.0.1 指向容器自己）。要接外部实例，覆盖 DEV_DATABASE_URL/DEV_REDIS_URL。
       DATABASE_URL: ${DEV_DATABASE_URL:-postgresql://tickemate:tickemate@postgres:5432/tickemate}
       REDIS_URL: ${DEV_REDIS_URL:-redis://redis:6379/0}
+      # 启动时不阻塞构建向量索引（Windows bind mount 下要几十秒，会撞上健康检查
+      # 窗口让 api 变 unhealthy，进而 ui 的 depends_on 报 dependency failed to start）。
+      # 改了知识库 md 用 scripts\dev_sync.bat reindex 显式重建即可。
+      PRECACHE_KB: "0"
+    # dev 的 uvicorn --reload + 轮询 + PG/Redis 初始化比生产模式慢，
+    # 放宽 start_period 与 retries，避免"服务其实正常，状态却是红的"。
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys;sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=4).status==200 else 1)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 120s
+      retries: 12
     volumes:
       - ./src:/app/src
       - ./ui:/app/ui
@@ -52,6 +64,15 @@ services:
     environment:
       <<: *dev-watch
       PRECACHE_KB: "0"
+    # dev 模式 api 热重载启动较慢，不因它短暂 unhealthy 就阻断整个 up；
+    # ui 起来后自己会连 api，api 稍后就绪即可。
+    depends_on:
+      api:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     volumes:
       - ./src:/app/src
       - ./ui:/app/ui

@@ -84,12 +84,37 @@ def test_dev_mode_dsn_points_to_compose_services():
 
 
 def test_dev_sync_builds_local_image_on_start_and_dependency_changes():
-    """start 必构建本地镜像；update 仅在依赖/镜像变化时重建，避免旧镜像降级假象。"""
+    """start 必构建本地镜像；update 仅在依赖/镜像变化时重建，避免旧镜像降级假象。
+
+    用「先 build 再 up -d」而不是 up -d --build：后者会让 Compose 把本地 tag
+    解析成 docker.io/library/tickemate:dev 去远端查 manifest 并报
+    failed to resolve reference。
+    """
     for name in ("dev_sync.bat", "dev_sync.sh"):
         script = (ROOT / "scripts" / name).read_text(encoding="utf-8")
-        assert "up -d --build" in script
+        assert ("docker compose %COMPOSE% build" in script
+                or "$COMPOSE build" in script)
+        assert "up -d --build" not in script
         assert "docker image inspect tickemate:dev" in script
         assert "Dockerfile" in script and "requirements" in script
+
+
+def test_bat_update_keeps_for_f_outside_if_block():
+    """cmd 会把 if 块内 for /f 的单引号右括号当命令，必须用 goto 跳过。"""
+    script = (ROOT / "scripts" / "dev_sync.bat").read_text(encoding="utf-8")
+    assert "if not defined OLD_SHA goto :after_diff" in script
+    assert ":after_diff" in script
+    assert "if defined OLD_SHA (" not in script
+
+
+def test_dev_api_tolerates_slow_windows_reload():
+    """dev 模式不阻塞建向量索引、放宽健康检查，且 ui 不被 api 短暂 unhealthy 阻断。"""
+    dev = _load("docker-compose.dev.yml")
+    api = dev["services"]["api"]
+    assert api["environment"]["PRECACHE_KB"] == "0"
+    assert api["healthcheck"]["start_period"] == "120s"
+    assert api["healthcheck"]["retries"] >= 12
+    assert dev["services"]["ui"]["depends_on"]["api"]["condition"] == "service_started"
 
 
 def test_compose_starts_real_postgres_and_redis():

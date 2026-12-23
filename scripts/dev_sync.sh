@@ -11,7 +11,11 @@ ACTION="${1:-start}"
 case "$ACTION" in
   start)
     echo "=== 启动开发同步模式（本地文件夹 <-> Docker 容器，构建含 PG/Redis 驱动的本地镜像）==="
-    $COMPOSE up -d --build
+    # 分两步：先 build 再 up。up --build 会让 Compose 先把 tickemate:dev 解析成
+    # docker.io/library/tickemate:dev 去远端查 manifest，网络不通就报
+    # failed to resolve reference，即使后面构建成功也留下一行吓人的 Error。
+    $COMPOSE build || { echo "构建失败" >&2; exit 1; }
+    $COMPOSE up -d || { echo "容器启动失败" >&2; $COMPOSE logs --tail 80 api; exit 1; }
     echo "等待服务就绪..."
     for _ in $(seq 1 30); do
       if curl -sf -m 2 "$BASE_URL/health" >/dev/null 2>&1; then
@@ -46,10 +50,9 @@ case "$ACTION" in
     fi
     if [ "$NEED_BUILD" = "1" ]; then
       echo "=== 依赖或镜像有变化，重建本地镜像（含 PG/Redis 驱动）==="
-      $COMPOSE up -d --build
-    else
-      $COMPOSE up -d
+      $COMPOSE build || { echo "构建失败" >&2; exit 1; }
     fi
+    $COMPOSE up -d || { echo "容器启动失败" >&2; $COMPOSE logs --tail 80 api; exit 1; }
     echo "=== 等待热重载 ==="
     for _ in $(seq 1 15); do
       if curl -sf -m 2 "$BASE_URL/health" >/dev/null 2>&1; then

@@ -211,7 +211,7 @@ tickemate/
 
 ## 开发进度
 
-> 全部 10 天计划已完成，并完成两轮企业级加固（v0.7 / v0.8 / v0.9）与 10 项企业级改造（进行中，已完成第①~⑥项）：**206 项单元测试全绿**（装了 `mcp` 时；未装则 203 passed + 1 skipped——`test_mcp.py` 整模块跳过，属预期，装 `pip install -r requirements-full.txt` 即恢复 206），另有 **6 项真实 PG/Redis 集成测试**（`pytest -m integration`，CI 用 service containers 跑）、26 条主评测 + 20 条独立检索评测 + 18 条对抗难例通过。第⑤项提供项目内一键启动真实 PG/Redis/PostgresSaver/Redis 限流与双实例联调脚本；第⑥项提供成本分级路由、token/费用归因与 ROI 基线对比（见下方对应章节）。
+> 全部 10 天计划已完成，并完成两轮企业级加固（v0.7 / v0.8 / v0.9）与 10 项企业级改造（进行中，已完成第①~⑥项）：**208 项单元测试全绿**（装了 `mcp` 时；未装则 205 passed + 1 skipped——`test_mcp.py` 整模块跳过，属预期，装 `pip install -r requirements-full.txt` 即恢复 208），另有 **6 项真实 PG/Redis 集成测试**（`pytest -m integration`，CI 用 service containers 跑）、26 条主评测 + 20 条独立检索评测 + 18 条对抗难例通过。第⑤项提供项目内一键启动真实 PG/Redis/PostgresSaver/Redis 限流与双实例联调脚本；第⑥项提供成本分级路由、token/费用归因与 ROI 基线对比（见下方对应章节）。
 
 | 天 | 任务 | 状态 |
 |---|---|---|
@@ -253,11 +253,15 @@ python eval/feedback_eval.py    # 反馈闭环 A/B（真实效果需 USE_LLM=1�
 一条命令起全栈（含 PostgreSQL 16 + Redis 7 + 开发同步 api/ui）：
 
 ```bash
-scripts\dev_sync.bat start   # Windows；内部即 docker compose -f ... up -d --build
-# 或：docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+scripts\dev_sync.bat start   # Windows；内部先 docker compose ... build，再 up -d
+# 或：docker compose -f docker-compose.yml -f docker-compose.dev.yml build
+#     docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
 ```
 
 `docker-compose.dev.yml` 会把 api/ui 的镜像覆盖为本地 `tickemate:dev`（含 `requirements-prod.txt` 的 PG/Redis 驱动），并把容器内 DSN 固定指向 `postgres:5432` / `redis:6379`，不会误用 GHCR 旧镜像或继承 `.env` 里的 `127.0.0.1`。`update` 仅在检测到 `Dockerfile` / `requirements*` / `docker-compose*.yml` 变化或本地镜像缺失时自动重建，日常改源码仍靠 bind mount 热重载。
+
+> 刻意不用 `up -d --build`：Compose 会先把本地 tag `tickemate:dev` 解析成 `docker.io/library/tickemate:dev` 去远端查 manifest，网络不通时报 `failed to resolve reference`，即使随后构建成功也会留一行吓人的 Error。分成 `build` + `up -d` 两步就没有这个误报。
+> dev 模式 api 设了 `PRECACHE_KB=0`（不在启动阻塞构建向量索引），健康检查 `start_period=120s`、`retries=12`，ui 对 api 用 `service_started`——避免 Windows 上 `--reload` + bind mount 启动慢，api 被判 unhealthy 后 ui 报 `dependency failed to start`。改了知识库 md 用 `scripts\dev_sync.bat reindex` 显式重建索引。
 
 `docker compose ps` 应见 `postgres`、`redis`、`api`、`ui` 四个容器 healthy。
 `curl -s http://127.0.0.1:8000/health` 应见四项真实后端且 `degraded_reason` 全为空：
