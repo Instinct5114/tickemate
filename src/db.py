@@ -243,13 +243,16 @@ def _ensure_dir(path: str) -> None:
 
 @contextmanager
 def get_conn() -> Iterator[sqlite3.Connection]:
-    """连接上下文：用完自动关闭，出错自动回滚。
+    """连接上下文：按配置返回 SQLite 或 PostgreSQL 连接，用完提交/关闭、出错回滚。
 
-    并发加固：
-    - WAL 模式：读写不互斥，坐席查询和反馈写入可并行；
-    - busy_timeout：写锁竞争时等待而非立即报 "database is locked"。
-    这是单机演示的上限；多实例生产仍需换 PostgreSQL（接口已抽象在 db 层）。
+    SQLite 并发加固：WAL 模式 + busy_timeout（单机上限）；
+    多实例生产配 DATABASE_URL + psycopg 切 PostgreSQL，业务 SQL 无需改动。
     """
+    from .storage import get_pg_conn, resolve_backend
+    if resolve_backend() == "postgres":
+        with get_pg_conn() as pg:
+            yield pg  # type: ignore[misc]
+        return
     _ensure_dir(settings.sqlite_path)
     conn = sqlite3.connect(settings.sqlite_path, timeout=10)
     conn.row_factory = sqlite3.Row
@@ -267,6 +270,11 @@ def init_db(reset: bool = False) -> None:
 
     reset=True 会先删表，仅用于本地调试，不要在 CI 里开。
     """
+    from .storage import init_postgres_db, resolve_backend, seed_postgres_data
+    if resolve_backend() == "postgres":
+        init_postgres_db(reset=reset)
+        seed_postgres_data(SEED_CUSTOMERS, SEED_ORDERS, SEED_TICKETS, _seed_date)
+        return
     with get_conn() as conn:
         cur = conn.cursor()
         if reset:

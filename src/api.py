@@ -34,6 +34,7 @@ from .metrics import inc as metric_inc, render as render_metrics
 from .rag import get_kb, load_kb_chunks_managed, rebuild_index
 from .schema import HealthOut, TicketIn, TicketOut
 from .security import guard
+from .storage import storage_info
 from .tools import ALL_TOOLS
 
 @asynccontextmanager
@@ -162,6 +163,7 @@ def health() -> HealthOut:
         retrieval=_retrieval_info(),
         build=_build_info(),
         kb=_kb_info(),
+        storage=storage_info(),
     )
 
 

@@ -134,3 +134,6 @@ class HealthOut(BaseModel):
                         "用于确认容器里跑的是不是最新一次构建")
     kb: dict = Field(default_factory=dict,
                      description="知识库治理：登记条目数/可用条款数/过滤与冲突摘要")
+    storage: dict = Field(default_factory=dict,
+                          description="存储后端实况：backend/pool_size/degraded_reason，"
+                          "与 cache.backend 一起披露真实运行形态")

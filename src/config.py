@@ -89,6 +89,17 @@ class Settings:
     cache_ttl: int = int(os.getenv("CACHE_TTL", "600"))       # 秒
     cache_size: int = int(os.getenv("CACHE_SIZE", "256"))     # 条
 
+    # ---- 存储与缓存后端分级（第⑤项）
+    # auto：配了 DATABASE_URL 且装了 psycopg 就走 PostgreSQL，否则 SQLite；
+    # 显式 sqlite/postgres 时若依赖或连接不可用则启动失败并报明确原因，不静默骗人。
+    db_backend: str = os.getenv("DB_BACKEND", "auto")
+    database_url: str = os.getenv("DATABASE_URL", "")
+    db_pool_size: int = int(os.getenv("DB_POOL_SIZE", "10"))
+    # auto：配了 REDIS_URL 且装了 redis 就走 Redis+本地近重复双层缓存，否则纯内存
+    cache_backend: str = os.getenv("CACHE_BACKEND", "auto")
+    redis_url: str = os.getenv("REDIS_URL", "")
+    redis_timeout: float = float(os.getenv("REDIS_TIMEOUT", "1.0"))
+
     extra: dict = field(default_factory=dict)
 
 

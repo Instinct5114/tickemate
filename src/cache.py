@@ -24,12 +24,17 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+
+from . import __version__
+from .config import settings
+from .logging_conf import log
 
 _PUNCT = re.compile(r"[\s，。！？、；：,.!?;:~…—\-_/\\()（）\[\]【】\"'“”‘’]+")
 
@@ -51,6 +56,11 @@ def _similarity(a: str, b: str) -> float:
     return SequenceMatcher(None, a, b).ratio()
 
 
+def _scope() -> str:
+    """缓存作用域：版本 + 模型。升级后旧草稿的精确与近重复命中都要失效。"""
+    return f"{__version__}\x00{settings.model}"
+
+
 @dataclass
 class _Entry:
     category: str
@@ -58,6 +68,7 @@ class _Entry:
     fingerprint: str
     value: str
     ts: float
+    scope: str = ""
 
 
 class DraftCache:
@@ -67,6 +78,8 @@ class DraftCache:
         self.ttl = ttl
         self.maxsize = maxsize
         self.near_dup = near_dup
+        self.backend = "memory"
+        self.degraded_reason = ""
         self._data: OrderedDict[str, _Entry] = OrderedDict()
         self._lock = threading.Lock()
         self.hits = 0
@@ -74,7 +87,8 @@ class DraftCache:
         self.skips = 0
 
     def _key(self, category: str, norm: str, fingerprint: str) -> str:
-        raw = f"{category}\x00{norm}\x00{fingerprint}"
+        # 版本 + 模型进 key：升级或换模型后旧草稿自动失配，不会把过期答案发给客户。
+        raw = f"{__version__}\x00{settings.model}\x00{category}\x00{norm}\x00{fingerprint}"
         return hashlib.sha1(raw.encode("utf-8")).hexdigest()
 
     def _expired(self, e: _Entry) -> bool:
@@ -102,7 +116,8 @@ class DraftCache:
                 self._data.pop(key, None)         # 过期即清，别留着占位
             # 近重复扫描：只在同类别 + 同指纹范围内比，跨类别绝不互相命中
             for k, cand in list(self._data.items()):
-                if cand.category != category or cand.fingerprint != fingerprint:
+                if (cand.category != category or cand.fingerprint != fingerprint
+                        or cand.scope != _scope()):
                     continue
                 if self._expired(cand):
                     self._data.pop(k, None)
@@ -120,7 +135,7 @@ class DraftCache:
             return
         key = self._key(category, norm, fingerprint)
         with self._lock:
-            self._data[key] = _Entry(category, norm, fingerprint, value, time.time())
+            self._data[key] = _Entry(category, norm, fingerprint, value, time.time(), _scope())
             self._data.move_to_end(key)
             while len(self._data) > self.maxsize:   # LRU 淘汰最久未用
                 self._data.popitem(last=False)
@@ -129,11 +144,13 @@ class DraftCache:
         with self._lock:
             total = self.hits + self.misses
             return {
+                "backend": self.backend,
                 "size": len(self._data),
                 "hits": self.hits,
                 "misses": self.misses,
                 "skips": self.skips,
                 "hit_rate": round(self.hits / total, 3) if total else 0.0,
+                "degraded_reason": self.degraded_reason,
             }
 
     def clear(self) -> None:
@@ -141,5 +158,100 @@ class DraftCache:
             self._data.clear()
 
 
-# 模块级单例：进程内共享（多实例部署时应换成 Redis，这是已知边界）
-DRAFT_CACHE = DraftCache()
+class RedisDraftCache(DraftCache):
+    """Redis 精确命中（跨进程共享）+ 本地 LRU 近重复。
+
+    为什么不做 Redis 全表 keys 扫描找近重复：生产实例几十万 key 时 SCAN 会拖垮 Redis。
+    所以精确重复走 Redis（多 worker 都能命中），近重复只在本进程内比——
+    两层互补，Redis 不可用时自动退回纯本地，并在 /health 如实披露降级原因。
+    """
+
+    def __init__(self, url: str, timeout: float = 1.0, **kwargs):
+        super().__init__(**kwargs)
+        self.backend = "redis"
+        self.redis_url = url
+        self._prefix = f"tickemate:draft:v{__version__}:"
+        self._redis = None
+        try:
+            import redis
+            self._redis = redis.Redis.from_url(url, socket_timeout=timeout,
+                                               decode_responses=True)
+            self._redis.ping()
+        except Exception as e:  # noqa: BLE001 - 缓存不可用药退本地，不能阻断工单
+            self._redis = None
+            self.degraded_reason = f"Redis 不可用，降级进程内缓存：{type(e).__name__}"
+            log("warning", self.degraded_reason, url=url)
+
+    @property
+    def redis_available(self) -> bool:
+        return self._redis is not None
+
+    def _rkey(self, key: str) -> str:
+        return self._prefix + key
+
+    def get(self, category: str, text: str, fingerprint: str) -> str | None:
+        norm = _normalize(text)
+        if not norm:
+            with self._lock:
+                self.skips += 1
+            return None
+        key = self._key(category, norm, fingerprint)
+        if self._redis is not None:
+            try:
+                raw = self._redis.get(self._rkey(key))
+                if raw:
+                    e = json.loads(raw)
+                    if e.get("category") == category and e.get("fingerprint") == fingerprint:
+                        with self._lock:
+                            self.hits += 1
+                        return e.get("value")
+            except Exception as e:  # noqa: BLE001
+                self._redis = None
+                self.degraded_reason = f"Redis 读取失败，降级进程内缓存：{type(e).__name__}"
+                log("warning", self.degraded_reason)
+        return super().get(category, text, fingerprint)
+
+    def put(self, category: str, text: str, fingerprint: str, value: str) -> None:
+        super().put(category, text, fingerprint, value)
+        norm = _normalize(text)
+        if not norm or self._redis is None:
+            return
+        key = self._key(category, norm, fingerprint)
+        payload = json.dumps({"category": category, "fingerprint": fingerprint,
+                              "norm": norm, "value": value}, ensure_ascii=False)
+        try:
+            self._redis.setex(self._rkey(key), self.ttl, payload)
+        except Exception as e:  # noqa: BLE001
+            self._redis = None
+            self.degraded_reason = f"Redis 写入失败，降级进程内缓存：{type(e).__name__}"
+            log("warning", self.degraded_reason)
+
+    def stats(self) -> dict:
+        d = super().stats()
+        d["redis_available"] = self.redis_available
+        return d
+
+    def clear(self) -> None:
+        super().clear()
+        if self._redis is None:
+            return
+        try:
+            for k in self._redis.scan_iter(match=self._prefix + "*", count=200):
+                self._redis.delete(k)
+        except Exception as e:  # noqa: BLE001
+            log("warning", "Redis 缓存清理失败，等待 TTL 自然过期", error=str(e))
+
+
+def build_draft_cache() -> DraftCache:
+    """按配置选择缓存后端；auto 下未配/不可用 Redis 就退回纯内存。"""
+    req = (settings.cache_backend or "auto").lower()
+    if settings.redis_url and req in ("auto", "redis"):
+        c = RedisDraftCache(settings.redis_url, settings.redis_timeout,
+                            ttl=settings.cache_ttl, maxsize=settings.cache_size)
+        if c.redis_available or req == "redis":
+            return c
+    return DraftCache(ttl=settings.cache_ttl, maxsize=settings.cache_size)
+
+
+# 模块级单例：内存或 Redis+本地双层，由 CACHE_BACKEND / REDIS_URL 决定
+DRAFT_CACHE = build_draft_cache()
