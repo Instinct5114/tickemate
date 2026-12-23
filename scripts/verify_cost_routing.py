@@ -4,12 +4,13 @@
 前置：先执行 docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
      并确保 .env 里配置了 DEEPSEEK_API_KEY（USE_LLM=1）。
 
-本脚本自动起两个 uvicorn 实例（balanced / always_rule），共享同一 PG/Redis：
+本脚本自动起三个 uvicorn 实例（balanced / always_rule / always_standard），共享同一 PG/Redis：
   1. 验证 /health 四项真实后端与 cost_routing 披露
   2. balanced：纯政策 → cheap 档；风险承诺 → standard 档，均产生真实 token 与费用估算
   3. always_rule：草稿 0 次 LLM 调用，token 显著低于 cheap 档
   4. 验证 /cost/stats、/decisions/{id}.cost_events 与 /metrics 指标一致
-  5. 清理本脚本写入的业务记录、checkpoint 与临时进程
+  5. always_standard 跑真实基线工单，验证 /cost/roi 的节省额/节省率/各档占比
+  6. 清理本脚本写入的业务记录、checkpoint 与临时进程
 """
 from __future__ import annotations
 
@@ -112,12 +113,15 @@ def main() -> int:
     init_db()
     _cleanup()  # 清理上次异常中断可能残留的 checkpoint，保证干净起点
 
-    pa, pb = _spawn("balanced", (port_a := _free_port()), env), \
-             _spawn("always_rule", (port_b := _free_port()), env)
-    base_a, base_b = f"http://127.0.0.1:{port_a}", f"http://127.0.0.1:{port_b}"
+    pa, pb, pc = _spawn("balanced", (port_a := _free_port()), env), \
+                 _spawn("always_rule", (port_b := _free_port()), env), \
+                 _spawn("always_standard", (port_c := _free_port()), env)
+    base_a, base_b, base_c = (f"http://127.0.0.1:{p}"
+                              for p in (port_a, port_b, port_c))
     try:
         _wait_ready(base_a, pa)
         _wait_ready(base_b, pb)
+        _wait_ready(base_c, pc)
         print("=== 1) /health 真实后端与成本路由披露 ===")
         h = requests.get(base_a + "/health", timeout=5).json()
         assert h["storage"]["backend"] == "postgres"
@@ -162,13 +166,43 @@ def main() -> int:
         assert "tickemate_llm_tokens_total" in metrics
         assert "tickemate_estimated_cost_cny_total" in metrics
         assert "tickemate_cost_route_total" in metrics
+        assert "roi" in st
         print(f"  /cost/stats: total_calls={st['total_calls']} "
               f"tokens={st['total_tokens']} cost=¥{st['total_estimated_cost_cny']:.6f}")
         print(f"  /decisions/{a1['decision_id']}.cost_events={len(d['cost_events'])} 条")
-        print("✅ 真实 PG/Redis + 真实 DeepSeek 成本分级路由全链路通过")
+
+        print("=== 5) always_standard 实测基线 + ROI 可观测 ===")
+        base = _post(base_c, "/tickets/process",
+                     {"ticket_id": f"{TID}-BASE", "content": "退款多久到账"})
+        assert base["cost"]["tier"] == "standard", base["cost"]
+        assert base["cost"]["total_tokens"] > 0, base["cost"]
+        roi = requests.get(base_a + "/cost/roi", timeout=5).json()
+        assert roi["baseline"]["available"] is True, roi["baseline"]
+        assert roi["baseline"]["sample_decisions"] >= 1
+        assert roi["by_tier"]["cheap"]["saved_tokens"] > 0, roi["by_tier"]
+        assert roi["by_tier"]["rule"]["saved_tokens"] > 0, roi["by_tier"]
+        assert roi["total"]["saved_cost_cny"] > 0, roi["total"]
+        assert roi["total"]["saving_rate"] > 0, roi["total"]
+        assert "cheap" in roi["tier_share"] and "standard" in roi["tier_share"]
+        assert "unknown" not in roi["tier_share"], "历史无归因决策不得混入 ROI 基线"
+        assert roi["total"]["decisions"] >= 4
+        m2 = requests.get(base_a + "/metrics", timeout=5).text
+        assert "tickemate_cost_saving_rate" in m2
+        assert "tickemate_estimated_cost_saved_cny" in m2
+        print(f"  基线: n={roi['baseline']['sample_decisions']} "
+              f"每单 {roi['baseline']['per_decision_tokens']} tokens / "
+              f"¥{roi['baseline']['per_decision_cost_cny']:.6f}")
+        print(f"  节省: {roi['total']['saved_tokens']} tokens / "
+              f"¥{roi['total']['saved_cost_cny']:.6f} / "
+              f"节省率 {roi['total']['saving_rate'] * 100:.1f}% / "
+              f"少调 {roi['total']['saved_llm_calls']} 次模型")
+        print(f"  档位占比: {roi['tier_share']}（对比 {roi['total']['decisions']} 单；"
+              f"另有 {roi['total']['unattributed_decisions']} 单历史未归因，不计入 ROI）")
+        print(f"  小模型独立={roi['cheap_model_is_distinct']}")
+        print("✅ 真实 PG/Redis + 真实 DeepSeek 成本分级路由与 ROI 全链路通过")
         return 0
     finally:
-        for p in (pa, pb):
+        for p in (pa, pb, pc):
             p.terminate()
             try:
                 p.wait(timeout=5)

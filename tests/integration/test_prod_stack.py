@@ -156,9 +156,22 @@ def test_cost_events_persist_in_real_postgres():
          "completion_tokens": 100, "estimated_cost_cny": 0.0018, "priced": True},
     ])
     assert n == 1
+    # 真实 PG 上再落一条 standard 档决策，作为 ROI 的实测基线
+    did_std = save_decision(f"{TID}-COST-STD", "退款多久到账", category="退款售后",
+                           cost_tier="standard", cost_tokens=1200, cost_cny=0.0036)
+    assert save_cost_events(did_std, f"{TID}-COST-STD", "standard", ["风险"], [
+        {"stage": "draft", "model": "deepseek-chat", "prompt_tokens": 1000,
+         "completion_tokens": 200, "estimated_cost_cny": 0.0036, "priced": True},
+    ]) == 1
     ev = get_cost_events(did)
     assert len(ev) == 1 and ev[0]["stage"] == "draft" and ev[0]["prompt_tokens"] == 500
     st = cost_stats(0)
-    assert st["total_calls"] >= 1
+    assert st["total_calls"] >= 2
     assert st["by_tier"]["cheap"]["calls"] >= 1
     assert st["prices"]["deepseek-chat"]["input"] > 0
+    from src.cost import roi_report
+    roi = roi_report(st)
+    assert roi["baseline"]["available"] is True
+    assert roi["baseline"]["per_decision_tokens"] == 1200.0
+    assert roi["by_tier"]["cheap"]["saved_tokens"] == 600.0  # 1200 - 600
+    assert roi["total"]["saving_rate"] > 0

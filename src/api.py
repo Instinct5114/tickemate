@@ -248,12 +248,35 @@ def decision_detail(decision_id: int) -> dict:
     return d
 
 
-@app.get("/cost/stats")
-def cost_stats_api(days: int = 7) -> dict:
-    """成本分级路由看板：按档位/阶段/模型统计 token 与估算费用。"""
+def _cost_report(days: int) -> dict:
+    """成本看板 + ROI 基线对比；顺便把节省率/节省额刷成 /metrics 的 gauge。
+
+    gauge 取的是最近一次拉取窗口的聚合结果，不是进程内累计猜值。
+    """
+    from .cost import roi_report
+    from .metrics import set_gauge as metric_set_gauge
+
     out = cost_stats(days)
     out["routing"] = route_info()
+    out["roi"] = roi_report(out)
+    if out["roi"]["baseline"]["available"]:
+        metric_set_gauge("tickemate_cost_saving_rate",
+                         float(out["roi"]["total"]["saving_rate"] or 0))
+        metric_set_gauge("tickemate_estimated_cost_saved_cny",
+                         float(out["roi"]["total"]["saved_cost_cny"] or 0))
     return out
+
+
+@app.get("/cost/stats")
+def cost_stats_api(days: int = 7) -> dict:
+    """成本分级路由看板：按档位/阶段/模型统计 token 与估算费用，附 ROI 对比。"""
+    return _cost_report(days)
+
+
+@app.get("/cost/roi")
+def cost_roi_api(days: int = 7) -> dict:
+    """ROI 可观测：相对 always_standard 实测基线的节省额/节省率与各档占比。"""
+    return _cost_report(days)["roi"]
 
 
 @app.get("/hard-cases")

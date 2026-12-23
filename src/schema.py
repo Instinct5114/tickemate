@@ -148,4 +148,5 @@ class HealthOut(BaseModel):
                              description="限流后端实况：backend/qpm/per_day/degraded_reason，"
                              "redis 表示多实例共享配额")
     cost_routing: dict = Field(default_factory=dict,
-                               description="成本分级路由实况：enabled/mode/cheap_model/standard_model")
+                               description="成本分级路由实况：enabled/mode/cheap_model/"
+                               "standard_model/tiers；两个模型名相同表示未启用独立小模型")

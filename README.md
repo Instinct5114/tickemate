@@ -211,7 +211,7 @@ tickemate/
 
 ## 开发进度
 
-> 全部 10 天计划已完成，并完成两轮企业级加固（v0.7 / v0.8 / v0.9）与 10 项企业级改造（进行中，已完成第①~⑥项）：**202 项单元测试全绿**（装了 `mcp` 时；未装则 199 passed + 1 skipped——`test_mcp.py` 整模块跳过，属预期，装 `pip install -r requirements-full.txt` 即恢复 202），另有 **6 项真实 PG/Redis 集成测试**（`pytest -m integration`，CI 用 service containers 跑）、26 条主评测 + 20 条独立检索评测 + 18 条对抗难例通过。第⑤项提供项目内一键启动真实 PG/Redis/PostgresSaver/Redis 限流与双实例联调脚本；第⑥项提供成本分级路由与 token/费用归因（见下方对应章节）。
+> 全部 10 天计划已完成，并完成两轮企业级加固（v0.7 / v0.8 / v0.9）与 10 项企业级改造（进行中，已完成第①~⑥项）：**206 项单元测试全绿**（装了 `mcp` 时；未装则 203 passed + 1 skipped——`test_mcp.py` 整模块跳过，属预期，装 `pip install -r requirements-full.txt` 即恢复 206），另有 **6 项真实 PG/Redis 集成测试**（`pytest -m integration`，CI 用 service containers 跑）、26 条主评测 + 20 条独立检索评测 + 18 条对抗难例通过。第⑤项提供项目内一键启动真实 PG/Redis/PostgresSaver/Redis 限流与双实例联调脚本；第⑥项提供成本分级路由、token/费用归因与 ROI 基线对比（见下方对应章节）。
 
 | 天 | 任务 | 状态 |
 |---|---|---|
@@ -300,12 +300,33 @@ python scripts/verify_prod_stack.py
 `tickemate_llm_tokens_total`、`tickemate_estimated_cost_cny_total`、
 `tickemate_cost_route_total`。
 
+**ROI 可观测**：`GET /cost/roi`（`/cost/stats` 也内嵌 `roi` 字段）给出相对
+`always_standard` 的量化节省。基线口径不虚报——用同一统计窗口内 `standard` 档
+决策的**每单实测均值**（token / 费用 / 调用数）乘以各档工单数，得到"这些工单
+如果全走标准档会花多少"，再与实际值相减，输出 `by_tier` 明细、`tier_share`、
+`saved_tokens`、`saved_cost_cny`、`saving_rate`、`saved_llm_calls`。没有
+`standard` 档样本时 `baseline.available=false`，所有节省字段为 `null` 而非猜数；
+**仅统计有成本归因的决策**，改造前的历史决策单列 `unattributed_decisions`
+披露、不混入基线制造虚假节省；节省率可以为负（如实披露某档反而更贵）。`/metrics` 同时暴露
+`tickemate_cost_saving_rate`、`tickemate_estimated_cost_saved_cny`（gauge，取最近
+一次看板拉取窗口的聚合结果）。
+
+**小模型是否真的生效**：`COST_CHEAP_MODEL` 留空时跟随 `MODEL_NAME`，此时 cheap
+档靠"跳过 act / 自主工具调用"省调用次数，不靠换模型；要看换模型的效果，
+把 `COST_CHEAP_MODEL` 配成便宜模型、`MODEL_NAME` 配成强模型（例如
+`COST_CHEAP_MODEL=deepseek-chat` + `MODEL_NAME=deepseek-reasoner`），
+`/cost/roi` 的 `cheap_model_is_distinct` 与 `/health.cost_routing` 会如实披露。
+
 ```bash
 # /health 披露真实路由配置；/tickets/process 返回 cost 字段
-curl -s http://127.0.0.1:8000/cost/stats
+curl -s http://127.0.0.1:8000/cost/stats   # 含 roi 字段
+curl -s http://127.0.0.1:8000/cost/roi
 curl -s http://127.0.0.1:8000/decisions/{decision_id}   # 含 cost_events 明细
 
-# 一键真实联调（起 balanced / aggressive 两实例，共享 compose 的 PG/Redis 与真实 DeepSeek）
+# 一键真实联调（起 balanced / always_rule / always_standard 三实例，
+# 共享 compose 的 PG/Redis 与真实 DeepSeek；第三实例产生真实基线并验证 ROI）
+DATABASE_URL=postgresql://tickemate:tickemate@127.0.0.1:5432/tickemate \
+REDIS_URL=redis://127.0.0.1:6379/0 \
 python scripts/verify_cost_routing.py
 ```
 
@@ -329,6 +350,11 @@ tickemate_review_verdict_total{passed,method}    审核结论（通过/打回，
 tickemate_llm_calls_total{stage}                 模型调用次数（classify/draft/act_skipped）
 tickemate_cache_events_total{result}             缓存事件（hit/miss/skip）
 tickemate_http_requests_total{path,status}       HTTP 请求（path 用路由模板，不是真实 URL）
+tickemate_llm_tokens_total{stage,model,kind}    LLM token 消耗（按阶段/模型/输入输出）
+tickemate_estimated_cost_cny_total{stage,model} 按单价表估算的 LLM 费用（元）
+tickemate_cost_route_total{tier}                 成本路由档位计数（rule/cheap/standard）
+tickemate_cost_saving_rate                      相对 always_standard 的估算节省率（gauge）
+tickemate_estimated_cost_saved_cny              相对基线的累计估算节省（元，gauge）
 tickemate_uptime_seconds                         进程运行秒数
 ```
 

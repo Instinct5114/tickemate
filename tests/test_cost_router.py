@@ -182,3 +182,78 @@ def test_api_cost_fields_and_stats(tmp_db):
         s = client.get("/cost/stats").json()
         assert s["routing"]["mode"] == "balanced"
         assert "prices" in s
+        assert "roi" in s
+        roi = client.get("/cost/roi").json()
+        assert roi["baseline"]["available"] is False  # 无 standard 实测样本不虚报
+        assert roi["total"]["saved_cost_cny"] is None
+
+
+# ------------------------------------------------------------------ ROI 可观测
+
+def _roi_stats():
+    return {
+        "by_tier": {"standard": {"calls": 8}, "cheap": {"calls": 6}, "rule": {"calls": 2}},
+        "decisions_by_tier": {
+            "standard": {"n": 2, "tokens": 2000, "estimated_cost_cny": 0.004},
+            "cheap": {"n": 3, "tokens": 1500, "estimated_cost_cny": 0.0015},
+            "rule": {"n": 1, "tokens": 0, "estimated_cost_cny": 0.0},
+        },
+        "total_tokens": 3500,
+        "total_estimated_cost_cny": 0.0055,
+        "routing": {"cheap_model": "deepseek-chat", "standard_model": "deepseek-reasoner"},
+    }
+
+
+def test_roi_report_without_standard_baseline_does_not_fabricate():
+    stats = _roi_stats()
+    stats["decisions_by_tier"].pop("standard")
+    stats["by_tier"].pop("standard")
+    roi = cost.roi_report(stats)
+    assert roi["baseline"]["available"] is False
+    assert roi["baseline"]["per_decision_tokens"] is None
+    assert roi["total"]["saved_tokens"] is None
+    assert roi["total"]["saved_cost_cny"] is None
+    assert roi["total"]["saving_rate"] is None
+    assert roi["by_tier"]["cheap"]["saved_tokens"] is None
+
+
+def test_roi_report_computes_savings_from_real_standard_baseline():
+    roi = cost.roi_report(_roi_stats())
+    assert roi["baseline"]["available"] is True
+    assert roi["baseline"]["sample_decisions"] == 2
+    assert roi["baseline"]["per_decision_tokens"] == 1000.0
+    assert roi["baseline"]["per_decision_cost_cny"] == 0.002
+    cheap = roi["by_tier"]["cheap"]
+    assert cheap["baseline_tokens"] == 3000.0 and cheap["saved_tokens"] == 1500.0
+    assert cheap["saving_rate"] == 0.75 and cheap["saved_llm_calls"] == 6.0
+    assert roi["by_tier"]["rule"]["saving_rate"] == 1.0
+    assert roi["by_tier"]["standard"]["saved_cost_cny"] == 0.0
+    assert roi["total"]["decisions"] == 6 and roi["total"]["saved_tokens"] == 2500.0
+    assert roi["total"]["saving_rate"] == 0.5417
+    assert roi["tier_share"] == {"standard": 0.3333, "cheap": 0.5, "rule": 0.1667}
+    assert roi["cheap_model_is_distinct"] is True
+
+
+def test_roi_report_excludes_unattributed_decisions():
+    stats = _roi_stats()
+    stats["decisions_by_tier"]["unknown"] = {"n": 100, "tokens": 0,
+                                             "estimated_cost_cny": 0.0}
+    roi = cost.roi_report(stats)
+    assert roi["total"]["decisions"] == 6
+    assert roi["total"]["unattributed_decisions"] == 100
+    assert "unknown" not in roi["tier_share"] and "unknown" not in roi["by_tier"]
+    assert roi["total"]["saved_tokens"] == 2500.0  # 不被 100 条旧决策放大
+    assert roi["total"]["actual_tokens"] == 3500
+    assert roi["total"]["saving_rate"] == 0.5417
+
+
+def test_roi_report_handles_negative_savings_and_empty_stats():
+    stats = _roi_stats()
+    stats["decisions_by_tier"]["cheap"] = {"n": 1, "tokens": 5000,
+                                          "estimated_cost_cny": 0.02}
+    roi = cost.roi_report(stats)
+    assert roi["by_tier"]["cheap"]["saved_tokens"] == -4000.0  # 比基线还贵，如实披露
+    assert roi["by_tier"]["cheap"]["saving_rate"] < 0
+    empty = cost.roi_report({})
+    assert empty["baseline"]["available"] is False
+    assert empty["tier_share"] == {} and empty["by_tier"] == {}
