@@ -152,6 +152,9 @@ def _kb_info() -> dict:
 
 @app.get("/health", response_model=HealthOut)
 def health() -> HealthOut:
+    # 确保 checkpointer 已初始化，/health 才能如实披露真实多轮记忆后端
+    from .graph import get_graph
+    get_graph()
     return HealthOut(
         model=settings.model,
         tools=len(ALL_TOOLS),
@@ -177,7 +180,8 @@ def process_ticket(payload: TicketIn, _=Depends(guard)) -> TicketOut:
             customer_id=payload.customer_id,
             order_id=payload.order_id,
             thread_id=payload.thread_id,
-            history=[h.model_dump() for h in payload.history],
+            # 只有客户端确实传了历史才覆盖；否则让 run_ticket 从 checkpointer 恢复
+            history=[h.model_dump() for h in payload.history] or None,
         )
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=f"处理失败：{e}") from e

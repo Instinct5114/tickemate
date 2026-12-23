@@ -30,7 +30,23 @@ def test_adapt_sql_insert_or_ignore_and_returning():
     assert "INSERT OR IGNORE" not in out
     assert "ON CONFLICT DO NOTHING" in out
     assert out.count("%s") == 2
-    assert out.endswith("RETURNING id")
+    # tickets 主键是 ticket_id，没有 BIGSERIAL id 列，不能加 RETURNING id
+    assert not out.endswith("RETURNING id")
+    assert adapt_sql("INSERT INTO feedback(ticket_id) VALUES (?)").endswith("RETURNING id")
+
+
+def test_adapt_sql_replace_and_now_param():
+    from src.storage import adapt_sql
+
+    out = adapt_sql(
+        "INSERT OR REPLACE INTO tickets(ticket_id, category, content) VALUES (?,?,?)")
+    assert "INSERT OR REPLACE" not in out
+    assert "ON CONFLICT (ticket_id) DO UPDATE SET" in out
+    assert "category=EXCLUDED.category" in out
+    assert out.count("%s") == 3
+    assert "RETURNING" not in out
+    assert "NOW() + CAST(%s AS INTERVAL)" in adapt_sql(
+        "SELECT * FROM tickets WHERE created_at >= datetime('now', ?)")
 
 
 def test_adapt_sql_sqlite_now_and_pragma():
@@ -110,7 +126,7 @@ def test_pg_cursor_row_and_parameter_binding():
 
     log: list = []
     conn = _PgConnection(_FakePgConn(log))
-    cur = conn.execute("INSERT INTO tickets(ticket_id) VALUES (?)", ("T-1'; DROP TABLE tickets;--",))
+    cur = conn.execute("INSERT INTO feedback(ticket_id) VALUES (?)", ("T-1'; DROP TABLE tickets;--",))
     assert cur.lastrowid == 7
     assert "RETURNING id" in log[-1][1]
     assert log[-1][2] == ("T-1'; DROP TABLE tickets;--",), "参数必须绑定而非拼进 SQL"
@@ -118,6 +134,15 @@ def test_pg_cursor_row_and_parameter_binding():
     assert isinstance(row, _PgRow)
     assert row["order_id"] == "A1001" and dict(row)["id"] == 7
     assert conn.cursor().fetchall()[0]["id"] == 7
+
+
+def test_pg_row_normalizes_datetime_to_sqlite_style():
+    from datetime import datetime, timezone
+    from src.storage import _PgRow
+
+    row = _PgRow(["id", "created_at"],
+                 (1, datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)))
+    assert row["created_at"] == "2026-01-02 03:04:05"
 
 
 def test_storage_info_defaults_and_degradation(monkeypatch):

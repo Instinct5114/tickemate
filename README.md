@@ -211,7 +211,7 @@ tickemate/
 
 ## 开发进度
 
-> 全部 10 天计划已完成，并完成两轮企业级加固（v0.7 / v0.8 / v0.9）与 10 项企业级改造（进行中，已完成第①~⑤项）：**172 项测试全绿**（装了 `mcp` 时；未装则 169 passed + 1 skipped——`test_mcp.py` 整模块跳过，属预期，装 `pip install -r requirements-full.txt` 即恢复 172）、26 条主评测 + 20 条独立检索评测 + 18 条对抗难例通过。
+> 全部 10 天计划已完成，并完成两轮企业级加固（v0.7 / v0.8 / v0.9）与 10 项企业级改造（进行中，已完成第①~⑤项）：**174 项测试全绿**（装了 `mcp` 时；未装则 171 passed + 1 skipped——`test_mcp.py` 整模块跳过，属预期，装 `pip install -r requirements-full.txt` 即恢复 174）、26 条主评测 + 20 条独立检索评测 + 18 条对抗难例通过。第⑤项已用真实 PostgreSQL 16 + Redis 7 + PostgresSaver 联调验收（`scripts/verify_prod_stack.py`）。
 
 | 天 | 任务 | 状态 |
 |---|---|---|
@@ -303,7 +303,7 @@ scrape_configs:
 | 评测集自己出题自己答 | 扩充至 26 条含对抗/边界用例；检索评测集独立标注视角 |
 | 反馈回流死循环 | 采纳质量闸门 + 草稿消费人工修正 few-shot + A/B 效果对比 |
 | 异常全吞 | 降级统一走结构化日志 + 计数告警（`/health` 可查） |
-| SQLite 单文件并发风险 | WAL + busy_timeout，接口层已抽象便于切 PostgreSQL |
+| SQLite 单文件并发风险 | WAL + busy_timeout；配 `DATABASE_URL` + `psycopg` 后切 PostgreSQL 连接池，已真实联调 |
 | `days` 参数是摆设 / HTML 内嵌 | `days` 按时间真过滤；HTML 拆到 `web/demo.html` 前后端分离 |
 
 ---
@@ -325,7 +325,7 @@ scrape_configs:
    > 配了无效 key 时 `EMBEDDING_BACKEND=auto` 会显式降级：`/health` 的 `degraded_reason` 写明原因、
    > `fallbacks` +1，不会假装向量在工作。换 key 后先跑 `python3.11 -m scripts.check_embedding` 确认一次。
 2. **离线分类是规则匹配**：不配模型 key 时只识别典型关键词；配 `DEEPSEEK_API_KEY` 后切换为模型语义分类。
-3. **生产多实例需换 PostgreSQL + Redis 限流**：当前 SQLite WAL / 进程内限流是单机演示口径；`db.py` 与 `security.py` 的接口已抽象，替换实现不影响上层调用。
+3. **生产多实例需换 PostgreSQL + Redis 限流**：业务存储、结果缓存与多轮记忆（`PostgresSaver`）已支持 PG/Redis 并真实联调（见 `requirements-prod.txt` 与 `scripts/verify_prod_stack.py`）；限流仍是进程内令牌桶，跨实例需接 Redis 限流。
 4. **鉴权默认关闭**：公网演示链接开箱可用，靠限流防滥用；生产环境设 `AUTH_ENABLED=1` 并配 `API_KEYS` 白名单。
 5. **缓存只覆盖"同措辞的小扰动"**：近重复判定用序列相似度（阈值 0.9），能命中"退款多久能到账 / 退款多久才能到账"，但命中不了"怎么改收货地址 / 如何修改收货地址"这类**同义改写**（相似度 0.67）。同义问题由检索层的同义词扩展解决，缓存层不猜——猜错就会把 A 问题的答案发给问 B 的客户。
 6. **缓存与限流都是进程内单例**：多实例部署时缓存命中率会按实例分摊、限流阈值也会各算各的，生产要换 Redis。这是已知边界，不是遗漏。

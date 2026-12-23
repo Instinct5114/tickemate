@@ -29,33 +29,26 @@ def _post(path, **kwargs):
 
 
 def cleanup() -> None:
-    """清掉本脚本写入的队项/反馈/难例/决策/轨迹，不污染生产库。"""
-    from pathlib import Path
-    db = Path(__file__).resolve().parents[1] / "data" / "ticket.db"
-    if not db.exists():
-        return
-    import sqlite3
-    conn = sqlite3.connect(str(db))
-    try:
-        has_table = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='human_queue'"
-        ).fetchone()
-        if not has_table:
-            return
+    """清掉本脚本写入的队项/反馈/难例/决策/轨迹，不污染生产库。
+
+    走 src.db.get_conn() 而不是直连 SQLite 文件，
+    这样真实 PostgreSQL 后端下也能真正清理干净。
+    """
+    from src.db import get_conn
+
+    with get_conn() as conn:
         qids = [r[0] for r in conn.execute(
             "SELECT id FROM human_queue WHERE ticket_id=?", (TID,)).fetchall()]
         for qid in qids:
             conn.execute("DELETE FROM human_events WHERE queue_id=?", (qid,))
         for table in ("human_queue", "feedback", "hard_cases", "decisions", "tickets"):
             conn.execute(f"DELETE FROM {table} WHERE ticket_id=?", (TID,))
-        try:
-            conn.execute("DELETE FROM checkpoints WHERE thread_id=?", (TID,))
-            conn.execute("DELETE FROM writes WHERE thread_id=?", (TID,))
-        except Exception:
-            pass
+        for table in ("checkpoints", "writes", "checkpoint_writes", "checkpoint_blobs"):
+            try:
+                conn.execute(f"DELETE FROM {table} WHERE thread_id=?", (TID,))
+            except Exception:
+                pass
         conn.commit()
-    finally:
-        conn.close()
 
 
 def main() -> int:

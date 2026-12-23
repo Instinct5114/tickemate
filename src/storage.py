@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from datetime import date, datetime
 from contextlib import contextmanager
 from typing import Any, Iterator, Optional
 
@@ -29,8 +30,18 @@ _OR_IGNORE = re.compile(
     r"^(\s*INSERT\s+OR\s+IGNORE\s+INTO\s+[\w.\"]+(?:\s*\([^)]*\))?\s+VALUES\s*\(.*\))",
     re.IGNORECASE | re.DOTALL,
 )
+_OR_REPLACE = re.compile(
+    r"^\s*INSERT\s+OR\s+REPLACE\s+INTO\s+([\w.\"]+)\s*\(([^)]+)\)\s*(VALUES\s*\(.*\))",
+    re.IGNORECASE | re.DOTALL,
+)
 _SQLITE_NOW = re.compile(r"datetime\(\s*'now'\s*,\s*'(-\d+)\s+days'\s*\)", re.IGNORECASE)
+_SQLITE_NOW_PARAM = re.compile(r"datetime\(\s*'now'\s*,\s*\?\s*\)", re.IGNORECASE)
 _PRAGMA = re.compile(r"^\s*PRAGMA\b", re.IGNORECASE)
+# 只有带 BIGSERIAL id 的表才能 RETURNING id；tickets/customers/orders 主键是业务 ID
+_ID_TABLES = frozenset({
+    "feedback", "decisions", "hard_cases", "kb_entries", "kb_audit",
+    "human_queue", "human_events",
+})
 
 
 def _replace_placeholders(sql: str) -> str:
@@ -56,13 +67,26 @@ def adapt_sql(sql: str, returning_id: bool = True) -> str:
     s = sql.strip()
     if _PRAGMA.match(s):
         return ""  # PG 没有 PRAGMA；journal_mode / busy_timeout 由连接串与连接池负责
+    def _replace_into(m: re.Match) -> str:
+        table, cols, values = m.group(1), m.group(2), m.group(3)
+        col_list = [c.strip().strip('"') for c in cols.split(",")]
+        pk = col_list[0]  # 本项目的 REPLACE 目标均为首列主键（tickets.ticket_id）
+        if len(col_list) < 2:
+            return f"INSERT INTO {table} ({cols}) {values} ON CONFLICT DO NOTHING"
+        updates = ", ".join(f"{c}=EXCLUDED.{c}" for c in col_list[1:])
+        return (f"INSERT INTO {table} ({cols}) {values} "
+                f"ON CONFLICT ({pk}) DO UPDATE SET {updates}")
+
+    s = _OR_REPLACE.sub(_replace_into, s, count=1)
     s = _OR_IGNORE.sub(lambda m: m.group(1).replace("INSERT OR IGNORE", "INSERT INTO")
                        + " ON CONFLICT DO NOTHING", s, count=1)
     s = _SQLITE_NOW.sub(lambda m: "NOW() - INTERVAL '%s days'" % m.group(1).lstrip("-"), s)
+    s = _SQLITE_NOW_PARAM.sub("NOW() + CAST(? AS INTERVAL)", s)
     s = _replace_placeholders(s)
     # 业务 INSERT 都要拿自增 id；PG 需要 RETURNING id 才能等价 sqlite3.lastrowid。
     # executemany 不支持 RETURNING，调用方需显式关掉。
-    if returning_id and re.match(r"^\s*INSERT\s+INTO\b", s, re.IGNORECASE) \
+    m_ins = re.match(r"^\s*INSERT\s+INTO\s+([\w.\"]+)", s, re.IGNORECASE)
+    if returning_id and m_ins and m_ins.group(1).strip('"').split(".")[-1] in _ID_TABLES \
        and "VALUES" in s.upper() and "RETURNING" not in s.upper():
         s = s.rstrip().rstrip(";") + " RETURNING id"
     return s
@@ -150,10 +174,23 @@ CREATE INDEX IF NOT EXISTS idx_he_queue ON human_events(queue_id, id);
 
 # ------------------------------------------------------------------ DB-API 兼容包装
 
+def _norm_pg_value(v: Any) -> Any:
+    """PG 的 TIMESTAMPTZ/DATE 返回 datetime 对象，统一成 SQLite 风格字符串。
+
+    否则业务层对 created_at 做切片/字符串排序时会 TypeError（datetime vs str）。
+    """
+    if isinstance(v, datetime):
+        return v.strftime("%Y-%m-%d %H:%M:%S")
+    if isinstance(v, date):
+        return v.strftime("%Y-%m-%d")
+    return v
+
+
 class _PgRow:
     """让 psycopg 行支持 sqlite3.Row 的 `row["col"]` 与 `dict(row)`。"""
 
     def __init__(self, columns: list[str], values: tuple):
+        values = tuple(_norm_pg_value(v) for v in values)
         self._map = dict(zip(columns, values))
         self._values = values
 
@@ -376,7 +413,16 @@ def storage_info() -> dict:
         "pool_size": settings.db_pool_size if backend == "postgres" else 0,
         "checkpointer": os.getenv("CHECKPOINTER", "auto"),
         "degraded_reason": reason,
+        "checkpointer_info": _checkpointer_info(),
     }
+
+
+def _checkpointer_info() -> dict:
+    try:
+        from .graph import checkpointer_info
+        return checkpointer_info()
+    except Exception:  # noqa: BLE001 - /health 不该因披露失败而 500
+        return {"backend": "unknown", "requested": "", "degraded_reason": ""}
 
 
 # ------------------------------------------------------------------ SQLite 连接（默认）

@@ -20,6 +20,7 @@
 """
 from __future__ import annotations
 
+import atexit
 import os
 from typing import Any
 
@@ -134,10 +135,56 @@ def build_graph():
     return g.compile(checkpointer=_checkpointer())
 
 
+_ckpt_state: dict[str, Any] = {"backend": "uninitialized", "requested": "auto",
+                               "degraded_reason": "", "cm": None}
+
+
+def checkpointer_info() -> dict[str, str]:
+    """给 /health 披露多轮记忆的真实后端，不虚报。"""
+    return {k: _ckpt_state[k] for k in ("backend", "requested", "degraded_reason")}
+
+
 def _checkpointer():
-    """优先用 SQLite 持久化（多轮记忆跨进程不丢），装不了就用内存。"""
-    if os.getenv("CHECKPOINTER", "auto") == "memory":
+    """按存储后端选择多轮记忆：PG 用 PostgresSaver，否则 SQLite，再退回内存。
+
+    CHECKPOINTER=auto|postgres|sqlite|memory。auto 下跟随 DB_BACKEND，
+    所以切到真实 PostgreSQL 时多轮记忆自动落到 checkpoint 表，跨进程共享。
+    """
+    req = os.getenv("CHECKPOINTER", "auto").lower()
+    _ckpt_state.update(requested=req, degraded_reason="")
+    if req == "memory":
+        _ckpt_state["backend"] = "memory"
         return MemorySaver()
+
+    from .storage import resolve_backend
+    want_pg = req == "postgres" or (req == "auto" and resolve_backend() == "postgres")
+    if want_pg:
+        if not settings.database_url:
+            reason = "CHECKPOINTER=postgres 但缺 DATABASE_URL，降级 SQLite"
+            log("warning", reason)
+        else:
+            try:
+                from langgraph.checkpoint.postgres import PostgresSaver
+
+                cm = PostgresSaver.from_conn_string(settings.database_url)
+                saver = cm.__enter__()
+                saver.setup()  # 幂等建 checkpoint 表与迁移
+                _ckpt_state.update(backend="postgres", cm=cm)
+
+                def _close(cm=cm):
+                    try:
+                        cm.__exit__(None, None, None)
+                    except Exception:  # noqa: BLE001
+                        pass
+
+                atexit.register(_close)
+                return saver
+            except Exception as e:  # noqa: BLE001
+                reason = f"PostgresSaver 不可用（{e}），降级 SQLite"
+                log("warning", reason, error=str(e))
+        _ckpt_state["degraded_reason"] = reason
+        # 显式要求 postgres 时不可静默回退到内存，SQLite 仍是持久化兜底
+
     try:
         import sqlite3
 
@@ -145,9 +192,13 @@ def _checkpointer():
 
         os.makedirs(os.path.dirname(os.path.abspath(settings.sqlite_path)), exist_ok=True)
         # from_conn_string() 在新版返回上下文管理器而非实例，直接传 conn 才兼容
-        return SqliteSaver(sqlite3.connect(settings.sqlite_path, check_same_thread=False))
+        saver = SqliteSaver(sqlite3.connect(settings.sqlite_path, check_same_thread=False))
+        _ckpt_state["backend"] = "sqlite"
+        return saver
     except Exception as e:  # noqa: BLE001
-        log("warning", "SQLite checkpointer 不可用，降级内存（多轮不再跨进程）", error=str(e))
+        reason = f"SQLite checkpointer 不可用（{e}），降级内存（多轮不再跨进程）"
+        log("warning", reason, error=str(e))
+        _ckpt_state.update(backend="memory", degraded_reason=reason)
         return MemorySaver()
 
 
