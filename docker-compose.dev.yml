@@ -1,0 +1,50 @@
+# 开发同步模式（override 文件，必须与 docker-compose.yml 叠加使用）
+#
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+#   或直接跑 scripts/dev_sync.bat（Windows）/ scripts/dev_sync.sh（Linux/Mac）
+#
+# 同步的是什么：
+#   宿主机项目文件夹  ⇄  容器内 /app 下的运行代码（bind mount，实时）
+#   - 你改本地 src/、ui/、scripts/、eval/、data/kb/ → 容器内立刻是同一个文件
+#   - api(uvicorn --reload) / ui(Streamlit runOnSave) 检测到变化自动重载
+#   - 容器写回宿主机的只有 data/ 与 logs/（运行数据），不会覆盖源码
+#
+# 不同步的是什么：
+#   - GitHub / CI / GHCR 镜像 ≠ 本地文件夹；本文件不负责把远端代码拉回本地
+#   - 你的本地文件夹本身就是唯一真相源，改完 commit + push 由 CI 验证并构建镜像
+#
+# 为什么加 WATCHFILES_FORCE_POLLING / fileWatchertype=poll：
+#   Windows Docker Desktop 的 bind mount 经常不转发 inotify 事件，
+#   强制轮询才能保证「保存文件 → 服务自动重载」真的生效。
+
+x-dev-watch: &dev-watch
+  WATCHFILES_FORCE_POLLING: "1"
+  STREAMLIT_SERVER_FILEWATCHERTYPE: poll
+
+services:
+  api:
+    command: >-
+      uvicorn src.api:app --host 0.0.0.0 --port 8000
+      --reload --reload-dir /app/src
+    environment:
+      <<: *dev-watch
+    volumes:
+      - ./src:/app/src
+      - ./ui:/app/ui
+      - ./data:/app/data
+      - ./logs:/app/logs
+      - ./scripts:/app/scripts
+      - ./eval:/app/eval
+
+  ui:
+    command: >-
+      streamlit run ui/app.py --server.address 0.0.0.0
+      --server.port 8501 --server.runOnSave true
+    environment:
+      <<: *dev-watch
+      PRECACHE_KB: "0"
+    volumes:
+      - ./src:/app/src
+      - ./ui:/app/ui
+      - ./data:/app/data
+      - ./logs:/app/logs
