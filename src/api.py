@@ -20,8 +20,9 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from . import __version__
 from .cache import DRAFT_CACHE
 from .config import settings
-from .db import (add_hard_case, feedback_stats, feedback_stats_by_version,
-                 get_decision, hard_case_stats, init_db, list_hard_cases,
+from .cost_router import route_info
+from .db import (add_hard_case, cost_stats, feedback_stats, feedback_stats_by_version,
+                 get_cost_events, get_decision, hard_case_stats, init_db, list_hard_cases,
                  mark_adopted, resolve_hard_case, save_feedback,
                  save_feedback_with_context, ticket_stats)
 from .graph import run_ticket
@@ -168,6 +169,7 @@ def health() -> HealthOut:
         kb=_kb_info(),
         storage=storage_info(),
         rate_limit=limiter_info(),
+        cost_routing=route_info(),
     )
 
 
@@ -183,6 +185,7 @@ def process_ticket(payload: TicketIn, _=Depends(guard)) -> TicketOut:
             thread_id=payload.thread_id,
             # 只有客户端确实传了历史才覆盖；否则让 run_ticket 从 checkpointer 恢复
             history=[h.model_dump() for h in payload.history] or None,
+            customer_tier=payload.customer_tier,
         )
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=f"处理失败：{e}") from e
@@ -241,7 +244,16 @@ def decision_detail(decision_id: int) -> dict:
     d = get_decision(decision_id)
     if not d:
         raise HTTPException(status_code=404, detail="决策快照不存在")
+    d["cost_events"] = get_cost_events(decision_id)
     return d
+
+
+@app.get("/cost/stats")
+def cost_stats_api(days: int = 7) -> dict:
+    """成本分级路由看板：按档位/阶段/模型统计 token 与估算费用。"""
+    out = cost_stats(days)
+    out["routing"] = route_info()
+    return out
 
 
 @app.get("/hard-cases")

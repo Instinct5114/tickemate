@@ -121,8 +121,12 @@ CREATE TABLE IF NOT EXISTS decisions (
     confidence   REAL, assigned_expert TEXT, kb_sources TEXT, draft_reply TEXT,
     need_human   INTEGER DEFAULT 0, handoff_reason TEXT, handoff_reason_code TEXT,
     model TEXT, git_sha TEXT, prompt_version TEXT,
+    cost_tier TEXT, cost_tokens INTEGER DEFAULT 0, cost_cny REAL DEFAULT 0,
     created_at   TIMESTAMPTZ DEFAULT NOW()
 );
+ALTER TABLE decisions ADD COLUMN IF NOT EXISTS cost_tier TEXT;
+ALTER TABLE decisions ADD COLUMN IF NOT EXISTS cost_tokens INTEGER DEFAULT 0;
+ALTER TABLE decisions ADD COLUMN IF NOT EXISTS cost_cny REAL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS idx_decisions_query ON decisions(query);
 CREATE INDEX IF NOT EXISTS idx_decisions_sha ON decisions(git_sha);
 CREATE INDEX IF NOT EXISTS idx_decisions_time ON decisions(created_at);
@@ -133,6 +137,17 @@ CREATE TABLE IF NOT EXISTS hard_cases (
     created_at   TIMESTAMPTZ DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_hard_cases_resolved ON hard_cases(resolved);
+
+CREATE TABLE IF NOT EXISTS cost_events (
+    id BIGSERIAL PRIMARY KEY, decision_id INTEGER, ticket_id TEXT, tier TEXT,
+    route_reasons TEXT, stage TEXT, model TEXT,
+    prompt_tokens INTEGER DEFAULT 0, completion_tokens INTEGER DEFAULT 0,
+    estimated_cost_cny REAL DEFAULT 0, priced INTEGER DEFAULT 1,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_cost_events_decision ON cost_events(decision_id);
+CREATE INDEX IF NOT EXISTS idx_cost_events_tier ON cost_events(tier);
+CREATE INDEX IF NOT EXISTS idx_cost_events_time ON cost_events(created_at);
 
 CREATE TABLE IF NOT EXISTS kb_entries (
     id           BIGSERIAL PRIMARY KEY, source TEXT NOT NULL UNIQUE,
@@ -368,8 +383,9 @@ def init_postgres_db(reset: bool = False) -> None:
     with get_pg_conn() as conn:
         cur = conn.cursor()
         if reset:
-            for t in ("human_events", "human_queue", "hard_cases", "decisions",
-                      "feedback", "tickets", "customers", "orders", "kb_audit", "kb_entries"):
+            for t in ("cost_events", "human_events", "human_queue", "hard_cases",
+                      "decisions", "feedback", "tickets", "customers", "orders",
+                      "kb_audit", "kb_entries"):
                 cur.execute(f"DROP TABLE IF EXISTS {t}")
         cur.executescript(POSTGRES_SCHEMA)
 

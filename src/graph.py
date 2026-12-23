@@ -28,6 +28,7 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
 from .config import settings
+from .cost import summarize
 from .experts import EXPERTS, build_specialist
 from .logging_conf import log
 from .metrics import inc as metric_inc
@@ -241,6 +242,7 @@ def run_ticket(
     order_id: str | None = None,
     thread_id: str | None = None,
     history: list[dict] | None = None,
+    customer_tier: str | None = None,
 ) -> TicketOut:
     """处理一条工单，返回统一出参。
 
@@ -297,6 +299,8 @@ def run_ticket(
         "conversation": convo,
         "history_summary": summary,
         "history_query": history_query,
+        "customer_tier": customer_tier or "",
+        "cost_usage": [],
     }
     result = graph.invoke(init_state, config=config)
 
@@ -319,12 +323,18 @@ def run_ticket(
         "need_human": str(bool(result.get("need_human"))).lower(),
     })
 
+    usage = [u for u in (result.get("cost_usage") or []) if isinstance(u, dict)]
+    cost_tier = result.get("cost_tier") or ("standard" if usage else "rule")
+    cost_reasons = list(result.get("cost_reasons") or [])
+    cost_report = summarize(usage, tier=cost_tier, reasons=cost_reasons)
+    metric_inc("tickemate_cost_route_total", {"tier": cost_tier})
+
     # 3.5) 决策快照：记录"这次 query 当时是怎么决策的"，供反馈归因与难例沉淀。
     #      这是评测闭环的地基——没有它，反馈只有草稿文本，无法归因到版本/检索/置信度。
     #      写入失败不影响主流程（save_decision 内部已吞异常）。
     decision_id = 0
     try:
-        from .db import save_decision
+        from .db import save_cost_events, save_decision
         decision_id = save_decision(
             ticket_id=ticket_id,
             query=content,
@@ -339,7 +349,11 @@ def run_ticket(
             model=settings.model if settings.use_llm else "offline",
             git_sha=os.getenv("GIT_SHA", "dev"),
             prompt_version=os.getenv("PROMPT_VERSION", ""),
+            cost_tier=cost_tier,
+            cost_tokens=cost_report["total_tokens"],
+            cost_cny=cost_report["estimated_cost_cny"],
         )
+        save_cost_events(decision_id, ticket_id, cost_tier, cost_reasons, usage)
     except Exception:  # noqa: BLE001 - 埋点失败绝不影响工单返回
         pass
 
@@ -385,6 +399,7 @@ def run_ticket(
         conversation=[ConversationTurn(**t) for t in full_convo],
         trace=result.get("trace", []),
         decision_id=decision_id,
+        cost=cost_report,
     )
 
 

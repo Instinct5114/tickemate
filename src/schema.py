@@ -42,6 +42,9 @@ class TicketIn(BaseModel):
         default_factory=list,
         description="本轮之前的对话历史；客户端持久化时传入，服务端据此接续上下文",
     )
+    customer_tier: Optional[str] = Field(
+        None, description="客户等级（vip/standard），影响成本分级路由档位"
+    )
 
 
 class ClassifyResult(BaseModel):
@@ -113,6 +116,10 @@ class TicketOut(BaseModel):
     decision_id: int = Field(
         default=0, description="本轮决策快照 ID，提交 /feedback 时回传可关联版本与检索上下文"
     )
+    cost: dict = Field(
+        default_factory=dict,
+        description="成本分级路由与 token/费用归因：tier/reasons/calls/total_tokens/estimated_cost_cny",
+    )
 
 
 class HealthOut(BaseModel):
@@ -140,3 +147,5 @@ class HealthOut(BaseModel):
     rate_limit: dict = Field(default_factory=dict,
                              description="限流后端实况：backend/qpm/per_day/degraded_reason，"
                              "redis 表示多实例共享配额")
+    cost_routing: dict = Field(default_factory=dict,
+                               description="成本分级路由实况：enabled/mode/cheap_model/standard_model")

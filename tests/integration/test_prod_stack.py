@@ -39,13 +39,20 @@ def _cleanup(_require_real_instances):
 
     def _clear():
         with get_conn() as conn:
-            for table in ("human_queue", "feedback", "hard_cases", "decisions", "tickets"):
+            for table in ("cost_events", "human_queue", "feedback", "hard_cases",
+                          "decisions", "tickets"):
                 conn.execute(f"DELETE FROM {table} WHERE ticket_id LIKE ?", (TID + "%",))
+            exists = {
+                r[0] for r in conn.execute(
+                    "SELECT table_name FROM information_schema.tables WHERE table_schema='public'"
+                ).fetchall()
+            } if os.getenv("DB_BACKEND") == "postgres" else None
             for table in ("checkpoints", "writes", "checkpoint_writes", "checkpoint_blobs"):
-                try:
-                    conn.execute(f"DELETE FROM {table} WHERE thread_id=?", (THREAD,))
-                except Exception:
-                    pass
+                if exists is None or table in exists:
+                    try:
+                        conn.execute(f"DELETE FROM {table} WHERE thread_id=?", (THREAD,))
+                    except Exception:
+                        pass
             conn.commit()
         reset_limiter()
         import redis
@@ -135,3 +142,23 @@ def test_redis_cache_shared_across_instances():
     assert a.redis_available and b.redis_available
     a.put("退款售后", "集成测试政策问题", "fp-x", "按知识库口径 1-3 个工作日到账")
     assert b.get("退款售后", "集成测试政策问题", "fp-x") == "按知识库口径 1-3 个工作日到账"
+
+
+def test_cost_events_persist_in_real_postgres():
+    """成本事件在真实 PG 下按决策落库并可按档位/阶段聚合。"""
+    from src.db import cost_stats, get_cost_events, save_cost_events, save_decision
+
+    did = save_decision(f"{TID}-COST", "退款多久到账", category="退款售后",
+                        cost_tier="cheap", cost_tokens=600, cost_cny=0.0018)
+    assert did > 0
+    n = save_cost_events(did, f"{TID}-COST", "cheap", ["纯政策问答"], [
+        {"stage": "draft", "model": "deepseek-chat", "prompt_tokens": 500,
+         "completion_tokens": 100, "estimated_cost_cny": 0.0018, "priced": True},
+    ])
+    assert n == 1
+    ev = get_cost_events(did)
+    assert len(ev) == 1 and ev[0]["stage"] == "draft" and ev[0]["prompt_tokens"] == 500
+    st = cost_stats(0)
+    assert st["total_calls"] >= 1
+    assert st["by_tier"]["cheap"]["calls"] >= 1
+    assert st["prices"]["deepseek-chat"]["input"] > 0

@@ -211,7 +211,7 @@ tickemate/
 
 ## 开发进度
 
-> 全部 10 天计划已完成，并完成两轮企业级加固（v0.7 / v0.8 / v0.9）与 10 项企业级改造（进行中，已完成第①~⑤项）：**181 项单元测试全绿**（装了 `mcp` 时；未装则 178 passed + 1 skipped——`test_mcp.py` 整模块跳过，属预期，装 `pip install -r requirements-full.txt` 即恢复 181），另有 **5 项真实 PG/Redis 集成测试**（`pytest -m integration`，CI 用 service containers 跑）、26 条主评测 + 20 条独立检索评测 + 18 条对抗难例通过。第⑤项提供项目内一键启动真实 PG/Redis/PostgresSaver/Redis 限流与双实例联调脚本（见下方「真实 PG/Redis 本地复现」）。
+> 全部 10 天计划已完成，并完成两轮企业级加固（v0.7 / v0.8 / v0.9）与 10 项企业级改造（进行中，已完成第①~⑥项）：**202 项单元测试全绿**（装了 `mcp` 时；未装则 199 passed + 1 skipped——`test_mcp.py` 整模块跳过，属预期，装 `pip install -r requirements-full.txt` 即恢复 202），另有 **6 项真实 PG/Redis 集成测试**（`pytest -m integration`，CI 用 service containers 跑）、26 条主评测 + 20 条独立检索评测 + 18 条对抗难例通过。第⑤项提供项目内一键启动真实 PG/Redis/PostgresSaver/Redis 限流与双实例联调脚本；第⑥项提供成本分级路由与 token/费用归因（见下方对应章节）。
 
 | 天 | 任务 | 状态 |
 |---|---|---|
@@ -282,6 +282,31 @@ pytest -q -m integration tests/integration     # 预期 5 passed
 python scripts/verify_prod_stack.py
 # 预期：A/B 两实例四项后端生效；qpm=3 时 A:200 A:200 B:200 B:429；
 #       PG checkpoints 中 conversation 条数=4；✓ 全部通过并清理
+```
+
+### 成本分级路由（第⑥项）
+
+按复杂度/风险/客户等级分流模型调用，省掉最贵的「草稿生成 + 自主工具调用」，
+分诊与审核（Supervisor / Critic）在 `USE_LLM=1` 时始终保留：
+
+| 档位 | 触发条件 | 模型与调用 |
+|---|---|---|
+| `cheap`（balanced 默认） | 纯政策 FAQ、高置信 KB 命中、无订单/风险/多轮 | 草稿用 `COST_CHEAP_MODEL`，跳过 act，分诊/审核用标准模型 |
+| `rule` | 同上 + `COST_ROUTING_MODE=aggressive` / `always_rule` | 草稿走模板（0 生成调用）、跳过 act，token 显著更低 |
+| `standard` | 金额/赔付/投诉等风险词、VIP/金牌、订单或客户号、多轮、审核打回、证据锚定失败 | 全链路标准模型 + 自主工具调用 |
+
+真实 token 与按单价表估算的费用（元/百万 token，可由 `COST_PRICE_JSON` 覆盖；
+未收录模型不猜价）写入 `cost_events` 与 `decisions`，并在 `/metrics` 暴露
+`tickemate_llm_tokens_total`、`tickemate_estimated_cost_cny_total`、
+`tickemate_cost_route_total`。
+
+```bash
+# /health 披露真实路由配置；/tickets/process 返回 cost 字段
+curl -s http://127.0.0.1:8000/cost/stats
+curl -s http://127.0.0.1:8000/decisions/{decision_id}   # 含 cost_events 明细
+
+# 一键真实联调（起 balanced / aggressive 两实例，共享 compose 的 PG/Redis 与真实 DeepSeek）
+python scripts/verify_cost_routing.py
 ```
 
 ---

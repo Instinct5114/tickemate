@@ -38,3 +38,9 @@ class TicketState(TypedDict, total=False):
     review_history: list[dict]       # 每轮审核结论 [{round, passed, issues, method, evidence}]
     hard_check_passed: bool          # 证据锚定硬校验是否通过（不可被 LLM 覆盖）
     evidence_report: dict            # 草稿事实逐条锚定报告与证据链
+
+    # ---- 成本分级路由字段（第⑥项）
+    customer_tier: str               # 客户等级（vip/standard/""，影响路由档位）
+    cost_tier: str                   # 本单最终成本档位 rule/cheap/standard
+    cost_reasons: list[str]          # 落到此档的确定性依据
+    cost_usage: list[dict]           # 各阶段真实 LLM 调用的 token/费用明细

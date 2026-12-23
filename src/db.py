@@ -73,6 +73,9 @@ CREATE TABLE IF NOT EXISTS decisions (
     model         TEXT,               -- 生成模型名（deepseek-chat / offline）
     git_sha       TEXT,               -- 决策发生在哪个构建版本
     prompt_version TEXT,              -- 当时用的 prompt 版本（第⑨项会写真实值）
+    cost_tier     TEXT,               -- 成本路由档位（第⑥项：rule/cheap/standard）
+    cost_tokens   INTEGER DEFAULT 0,  -- 本次 LLM 总 token
+    cost_cny      REAL DEFAULT 0,     -- 按单价表估算的费用（元）
     created_at    TEXT DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_decisions_query ON decisions(query);
@@ -94,6 +97,25 @@ CREATE TABLE IF NOT EXISTS hard_cases (
     created_at    TEXT DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_hard_cases_resolved ON hard_cases(resolved);
+
+-- 成本事件明细（第⑥项）：每次真实 LLM 调用一行，可按决策/档位/阶段/模型归因。
+CREATE TABLE IF NOT EXISTS cost_events (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    decision_id   INTEGER,
+    ticket_id     TEXT,
+    tier          TEXT,
+    route_reasons TEXT,               -- JSON 数组：为什么落到此档
+    stage         TEXT,               -- classify/act/draft/selfcheck
+    model         TEXT,
+    prompt_tokens INTEGER DEFAULT 0,
+    completion_tokens INTEGER DEFAULT 0,
+    estimated_cost_cny REAL DEFAULT 0,
+    priced        INTEGER DEFAULT 1,  -- 0=单价表未收录模型，费用不估算
+    created_at    TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_cost_events_decision ON cost_events(decision_id);
+CREATE INDEX IF NOT EXISTS idx_cost_events_tier ON cost_events(tier);
+CREATE INDEX IF NOT EXISTS idx_cost_events_time ON cost_events(created_at);
 """
 
 SEED_CUSTOMERS = [
@@ -278,8 +300,8 @@ def init_db(reset: bool = False) -> None:
     with get_conn() as conn:
         cur = conn.cursor()
         if reset:
-            for t in ("human_events", "human_queue", "hard_cases", "decisions",
-                      "feedback", "tickets", "customers", "orders"):
+            for t in ("cost_events", "human_events", "human_queue", "hard_cases",
+                      "decisions", "feedback", "tickets", "customers", "orders"):
                 cur.execute(f"DROP TABLE IF EXISTS {t}")
         cur.executescript(SCHEMA)
         # 知识库注册表建表（第②项）。放在这里而非单独入口，保证任何
@@ -293,6 +315,13 @@ def init_db(reset: bool = False) -> None:
         dec_cols = {r["name"] for r in cur.execute("PRAGMA table_info(decisions)").fetchall()}
         if "handoff_reason_code" not in dec_cols:
             cur.execute("ALTER TABLE decisions ADD COLUMN handoff_reason_code TEXT")
+        for col, ddl in (
+            ("cost_tier", "ALTER TABLE decisions ADD COLUMN cost_tier TEXT"),
+            ("cost_tokens", "ALTER TABLE decisions ADD COLUMN cost_tokens INTEGER DEFAULT 0"),
+            ("cost_cny", "ALTER TABLE decisions ADD COLUMN cost_cny REAL DEFAULT 0"),
+        ):
+            if col not in dec_cols:
+                cur.execute(ddl)
         fb_cols = {r["name"] for r in cur.execute("PRAGMA table_info(feedback)").fetchall()}
         for col, ddl in (
             ("adopted", "ALTER TABLE feedback ADD COLUMN adopted INTEGER DEFAULT 1"),
@@ -448,6 +477,9 @@ def save_decision(
     model: str = "",
     git_sha: str = "",
     prompt_version: str = "",
+    cost_tier: str = "",
+    cost_tokens: int = 0,
+    cost_cny: float = 0.0,
 ) -> int:
     """落一条决策快照。失败绝不影响主流程——这是可观测性，不是业务。"""
     try:
@@ -455,12 +487,13 @@ def save_decision(
             cur = conn.execute(
                 "INSERT INTO decisions(ticket_id, query, category, confidence,"
                 " assigned_expert, kb_sources, draft_reply, need_human, handoff_reason,"
-                " handoff_reason_code, model, git_sha, prompt_version)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " handoff_reason_code, model, git_sha, prompt_version,"
+                " cost_tier, cost_tokens, cost_cny)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (ticket_id, query, category, confidence, assigned_expert,
                  _json.dumps(kb_sources or [], ensure_ascii=False), draft_reply,
                  int(need_human), handoff_reason, handoff_reason_code,
-                 model, git_sha, prompt_version),
+                 model, git_sha, prompt_version, cost_tier, cost_tokens, cost_cny),
             )
             return int(cur.lastrowid or 0)
     except Exception:  # noqa: BLE001 - 快照写入失败不该让工单处理失败
@@ -633,3 +666,113 @@ def feedback_stats_by_version() -> dict:
         v["decisions"] = r["n"]
         v["escalate_rate"] = round((r["esc"] or 0) / r["n"], 3) if r["n"] else 0.0
     return by_version
+
+
+# ------------------------------------------------------------------ 成本归因（第⑥项）
+
+def save_cost_events(
+    decision_id: int,
+    ticket_id: str,
+    tier: str,
+    reasons: list[str] | None,
+    usage: list[dict] | None,
+) -> int:
+    """落每次真实 LLM 调用的成本明细；rule 档 usage 为空则不写行。"""
+    rows = [u for u in (usage or []) if isinstance(u, dict)]
+    if not rows:
+        return 0
+    try:
+        with get_conn() as conn:
+            conn.executemany(
+                "INSERT INTO cost_events(decision_id, ticket_id, tier, route_reasons,"
+                " stage, model, prompt_tokens, completion_tokens, estimated_cost_cny, priced)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?)",
+                [
+                    (decision_id, ticket_id, tier,
+                     _json.dumps(reasons or [], ensure_ascii=False),
+                     r.get("stage", ""), r.get("model", ""),
+                     int(r.get("prompt_tokens") or 0),
+                     int(r.get("completion_tokens") or 0),
+                     float(r.get("estimated_cost_cny") or 0.0),
+                     int(bool(r.get("priced", True))))
+                    for r in rows
+                ],
+            )
+        return len(rows)
+    except Exception:  # noqa: BLE001 - 成本埋点不影响工单返回
+        return 0
+
+
+def get_cost_events(decision_id: int) -> list[dict]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM cost_events WHERE decision_id=? ORDER BY id", (decision_id,)
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def cost_stats(days: int = 7) -> dict:
+    """按档位/阶段/模型聚合成本与 token，并附当前单价表供审计。"""
+    from .cost import price_table
+
+    day_clause = ""
+    params: tuple = ()
+    if days > 0:
+        day_clause = " WHERE created_at >= datetime('now', ?)"
+        params = (f"-{days} days",)
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT tier, stage, model, COUNT(*) AS calls,"
+            " SUM(prompt_tokens) AS pin, SUM(completion_tokens) AS pout,"
+            " SUM(estimated_cost_cny) AS cost, SUM(priced) AS priced_calls"
+            " FROM cost_events" + day_clause +
+            " GROUP BY tier, stage, model ORDER BY calls DESC",
+            params,
+        ).fetchall()
+        total_row = conn.execute(
+            "SELECT COUNT(*) AS calls, SUM(prompt_tokens) AS pin,"
+            " SUM(completion_tokens) AS pout, SUM(estimated_cost_cny) AS cost"
+            " FROM cost_events" + day_clause, params,
+        ).fetchone()
+        tier_rows = conn.execute(
+            "SELECT COALESCE(cost_tier,'unknown') AS tier, COUNT(*) AS n,"
+            " SUM(cost_tokens) AS tokens, SUM(cost_cny) AS cost"
+            " FROM decisions" + day_clause.replace("created_at", "decisions.created_at") +
+            " GROUP BY tier ORDER BY n DESC", params,
+        ).fetchall()
+    by_tier: dict[str, dict] = {}
+    by_stage: dict[str, dict] = {}
+    by_model: dict[str, dict] = {}
+    unpriced: set[str] = set()
+    for r in rows:
+        for bucket, key in ((by_tier, r["tier"] or "unknown"),
+                            (by_stage, r["stage"] or "unknown"),
+                            (by_model, r["model"] or "unknown")):
+            v = bucket.setdefault(key, {"calls": 0, "prompt_tokens": 0,
+                                        "completion_tokens": 0, "estimated_cost_cny": 0.0})
+            v["calls"] += int(r["calls"] or 0)
+            v["prompt_tokens"] += int(r["pin"] or 0)
+            v["completion_tokens"] += int(r["pout"] or 0)
+            v["estimated_cost_cny"] = round(
+                v["estimated_cost_cny"] + float(r["cost"] or 0.0), 8)
+        if int(r["priced_calls"] or 0) < int(r["calls"] or 0):
+            unpriced.add(r["model"] or "unknown")
+    return {
+        "period_days": days,
+        "total_calls": int(total_row["calls"] or 0),
+        "total_prompt_tokens": int(total_row["pin"] or 0),
+        "total_completion_tokens": int(total_row["pout"] or 0),
+        "total_tokens": int(total_row["pin"] or 0) + int(total_row["pout"] or 0),
+        "total_estimated_cost_cny": round(float(total_row["cost"] or 0.0), 8),
+        "by_tier": by_tier,
+        "by_stage": by_stage,
+        "by_model": by_model,
+        "decisions_by_tier": {
+            r["tier"]: {"n": int(r["n"] or 0), "tokens": int(r["tokens"] or 0),
+                        "estimated_cost_cny": round(float(r["cost"] or 0.0), 8)}
+            for r in tier_rows
+        },
+        "prices": price_table(),
+        "unpriced_models": sorted(unpriced),
+        "note": "按 COST_PRICE_JSON 单价估算（元/百万 token），非账单实付金额",
+    }

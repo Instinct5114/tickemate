@@ -17,6 +17,15 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from .cache import DRAFT_CACHE
 from .config import get_llm, settings
+from .cost import record_usage
+from .cost_router import get_llm_for, model_for, resolve_route, stage_allowed
+
+
+def _llm_for(tier: str, stage: str, temperature: float | None = None):
+    """标准档走本模块 get_llm（保持单一构造入口与测试可 patch 性），便宜档才换模型。"""
+    if model_for(tier, stage) == settings.model:
+        return get_llm(temperature=temperature)
+    return get_llm_for(tier, stage, temperature=temperature)
 from .db import query_customer, query_order, recent_feedback, save_ticket, ticket_stats
 from .experts import EXPERTS, expert_for
 from .evidence import hard_check
@@ -175,10 +184,12 @@ def classify_node(state: dict) -> dict:
     content = state["raw_text"]
     trace_event(state.get("ticket_id", ""), "classify", input=content[:80])
 
+    route = resolve_route(state, "classify")
+    usage = list(state.get("cost_usage", []))
     result: ClassifyResult
-    if settings.use_llm:
+    if settings.use_llm and stage_allowed(route, "classify"):
         try:
-            llm = get_llm()
+            llm = _llm_for(route["tier"], "classify")
             few_shot = [(f["ai_draft"][:60], f["human_reply"][:60])
                         for f in recent_feedback(3)]
             # 分类前先取订单/客户详情：客户已登录、订单就在系统里，
@@ -193,8 +204,10 @@ def classify_node(state: dict) -> dict:
             )
             metric_inc("tickemate_llm_calls_total", {"stage": "classify"})
             result = llm.with_structured_output(ClassifyResult).invoke(msgs)
+            usage.append(record_usage("classify", model_for(route["tier"], "classify"), result))
         except Exception as e:  # noqa: BLE001
             log("warning", "分类 LLM 调用失败，降级规则分类", error=str(e))
+            route["reasons"].append("classify LLM 失败降级规则")
             result = _rule_classify(content, has_order=bool(state.get("order_id")))
     else:
         result = _rule_classify(content, has_order=bool(state.get("order_id")))
@@ -210,6 +223,9 @@ def classify_node(state: dict) -> dict:
         "missing_info": missing,
         "assigned_expert": spec.key,
         "expert_name": spec.name,
+        "cost_tier": route["tier"],
+        "cost_reasons": route["reasons"],
+        "cost_usage": usage,
         "trace": state.get("trace", []) + [
             f"分诊：{result.category.value}（{result.confidence}）→ {spec.name}"],
     }
@@ -311,8 +327,11 @@ def act_node(state: dict) -> dict:
 
     离线模式下本节点不动作，直接透传。
     """
-    if not settings.use_llm:
-        return {}
+    route = resolve_route(state, "act")
+    usage = list(state.get("cost_usage", []))
+    if not settings.use_llm or not stage_allowed(route, "act"):
+        return {"cost_tier": route["tier"], "cost_reasons": route["reasons"],
+                "cost_usage": usage}
 
     tid = state.get("ticket_id", "")
     # 没有客户号也没有订单号时，工具集里只剩知识库检索，而 retrieve 刚刚已经查过；
@@ -320,14 +339,16 @@ def act_node(state: dict) -> dict:
     # 从 3 次抬到 4 次，这类"确定无事可做"的环节必须收敛掉。
     if not state.get("customer_id") and not state.get("order_id"):
         metric_inc("tickemate_llm_calls_total", {"stage": "act_skipped"})
-        return {"trace": state.get("trace", []) + [
-            "工具：无客户/订单上下文，跳过自主调用（省一次模型调用）"]}
+        return {"cost_tier": route["tier"], "cost_reasons": route["reasons"],
+                "cost_usage": usage,
+                "trace": state.get("trace", []) + [
+                    "工具：无客户/订单上下文，跳过自主调用（省一次模型调用）"]}
 
     spec = EXPERTS.get(state.get("assigned_expert", ""))
     allowed = set(spec.tools) if spec else {t.name for t in ALL_TOOLS}
     tools = [t for t in ALL_TOOLS if t.name in allowed] or ALL_TOOLS
 
-    llm = get_llm().bind_tools(tools)
+    llm = _llm_for(route["tier"], "act").bind_tools(tools)
     # 必须告诉模型当前会话的客户号/订单号，否则它调工具时只能瞎猜参数
     # （实测把 C002 查成了 C001 的"普通客户"）。
     context_lines = [
@@ -348,9 +369,12 @@ def act_node(state: dict) -> dict:
         ai: AIMessage = llm.invoke(msgs)
     except Exception as e:  # noqa: BLE001
         log("warning", "工具调用失败", error=str(e))
-        return {}
+        return {"cost_tier": route["tier"], "cost_reasons": route["reasons"],
+                "cost_usage": usage}
 
-    updates: dict[str, Any] = {"messages": [ai]}
+    usage.append(record_usage("act", model_for(route["tier"], "act"), ai))
+    updates: dict[str, Any] = {"messages": [ai], "cost_tier": route["tier"],
+                               "cost_reasons": route["reasons"], "cost_usage": usage}
     if not ai.tool_calls:
         return updates
 
@@ -404,7 +428,9 @@ def draft_node(state: dict) -> dict:
     spec = EXPERTS.get(state.get("assigned_expert", ""))
     persona = spec.persona if spec else "你是电商客服一线，按知识库口径作答，不编造。"
 
-    if settings.use_llm:
+    route = resolve_route(state, "draft")
+    usage = list(state.get("cost_usage", []))
+    if settings.use_llm and stage_allowed(route, "draft"):
         # 先查缓存：纯政策咨询（无订单、无工具结果）重复率极高，
         # 命中就直接返回，省一次 LLM 调用。打回重写时 _cacheable 为假，不读缓存。
         fp = _kb_fingerprint(state)
@@ -415,6 +441,8 @@ def draft_node(state: dict) -> dict:
                 trace_event(tid, "draft_cache_hit", category=category)
                 who = spec.name if spec else "坐席"
                 return {"draft_reply": cached,
+                        "cost_tier": route["tier"], "cost_reasons": route["reasons"],
+                        "cost_usage": usage,
                         "trace": state.get("trace", []) + [
                             f"{who}草稿：命中缓存（省一次模型调用，{len(cached)} 字）"]}
             metric_inc("tickemate_cache_events_total", {"result": "miss"})
@@ -422,7 +450,7 @@ def draft_node(state: dict) -> dict:
             metric_inc("tickemate_cache_events_total", {"result": "skip"})
 
         try:
-            llm = get_llm(temperature=0.3)
+            llm = _llm_for(route["tier"], "draft", temperature=0.3)
             metric_inc("tickemate_llm_calls_total", {"stage": "draft"})
             # 把 act 节点自主调用的工具返回拼进草稿上下文。
             # 这是"Agent 而不是脚本"的关键一环：模型看到自己查到的数据，
@@ -451,7 +479,9 @@ def draft_node(state: dict) -> dict:
                 expert_persona=persona,
                 review_issues="\n".join(f"- {i}" for i in issues) or "无（首版草稿）",
             )
-            draft = llm.invoke(prompt).content.strip()
+            resp = llm.invoke(prompt)
+            draft = resp.content.strip()
+            usage.append(record_usage("draft", model_for(route["tier"], "draft"), resp))
             if _cacheable(state):
                 DRAFT_CACHE.put(category, state["raw_text"], fp, draft)
         except Exception as e:  # noqa: BLE001
@@ -465,6 +495,8 @@ def draft_node(state: dict) -> dict:
     who = spec.name if spec else "坐席"
     tag = f"{who}草稿" if round_no == 0 else f"{who}按打回意见重写（第{round_no}次）"
     return {"draft_reply": draft,
+            "cost_tier": route["tier"], "cost_reasons": route["reasons"],
+            "cost_usage": usage,
             "trace": state.get("trace", []) + [f"{tag}：{len(draft)} 字"]}
 
 
@@ -543,9 +575,11 @@ def selfcheck_node(state: dict) -> dict:
     issues: list[str]
     method = "rule"
 
-    if settings.use_llm and draft:
+    route = resolve_route(state, "selfcheck")
+    usage = list(state.get("cost_usage", []))
+    if settings.use_llm and draft and stage_allowed(route, "selfcheck"):
         try:
-            llm = get_llm(temperature=0.0)
+            llm = _llm_for(route["tier"], "selfcheck", temperature=0.0)
             tool_ctx = "\n".join(
                 f"- {r['tool']} → {r['result']}" for r in state.get("tool_results", [])
             ) or "（无工具调用）"
@@ -558,6 +592,7 @@ def selfcheck_node(state: dict) -> dict:
             verdict: SelfCheckResult = llm.with_structured_output(
                 SelfCheckResult
             ).invoke(prompt)
+            usage.append(record_usage("selfcheck", model_for(route["tier"], "selfcheck"), verdict))
             # LLM 质检 fail 即判不合格；同时叠加规则硬指标与证据锚定硬校验
             rule_need, rule_issues = _rule_selfcheck(state)
             need_human = (not verdict.passed) or rule_need or (not report.passed)
@@ -604,6 +639,8 @@ def selfcheck_node(state: dict) -> dict:
         "review_history": history,
         "hard_check_passed": report.passed,
         "evidence_report": evidence_summary,
+        "cost_tier": route["tier"], "cost_reasons": route["reasons"],
+        "cost_usage": usage,
         "trace": state.get("trace", []) + [f"审核[{method}]第{round_no}轮：{verdict_txt}"],
     }
 
