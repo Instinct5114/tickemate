@@ -35,4 +35,6 @@ class TicketState(TypedDict, total=False):
     expert_name: str                 # 专家展示名（物流专家），供前端与轨迹展示
     review_issues: list[str]         # 审核 Agent 打回时列出的问题，重写时注入草稿
     review_round: int                # 审核轮次，区分首轮与复审
-    review_history: list[dict]       # 每轮审核结论 [{round, passed, issues, method}]
+    review_history: list[dict]       # 每轮审核结论 [{round, passed, issues, method, evidence}]
+    hard_check_passed: bool          # 证据锚定硬校验是否通过（不可被 LLM 覆盖）
+    evidence_report: dict            # 草稿事实逐条锚定报告与证据链

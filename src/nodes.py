@@ -19,6 +19,7 @@ from .cache import DRAFT_CACHE
 from .config import get_llm, settings
 from .db import query_customer, query_order, recent_feedback, save_ticket, ticket_stats
 from .experts import EXPERTS, expert_for
+from .evidence import hard_check
 from .logging_conf import log, trace_event
 from .metrics import inc as metric_inc
 from .prompts import (
@@ -492,7 +493,8 @@ def _template_draft(state: dict, hits: list[KbHit]) -> str:
     if missing:
         base += "为了尽快处理，麻烦您补充：" + "、".join(missing) + "。"
     elif first:
-        base += "我们会在 2 小时内给您明确答复。"
+        # 不写死具体时限：知识库没写明的时限就是编造，会被证据锚定硬校验拦下
+        base += "我们会在核实后尽快给您明确答复。"
     if hits and not unclassifiable:
         trace_event(state.get("ticket_id", ""), "kb_source",
                     source=hits[0].source)
@@ -534,6 +536,9 @@ def selfcheck_node(state: dict) -> dict:
     tid = state.get("ticket_id", "")
     draft = state.get("draft_reply", "")
     hits = state.get("kb_hits", [])
+    # 确定性证据锚定：先于 LLM 判，且结论不可被 LLM 覆盖。
+    # 草稿里每个金额/时效/数量/承诺都必须能在 KB 或工具结果原文里找到依据。
+    report = hard_check(draft, hits, state.get("tool_results", []))
     need_human: bool
     issues: list[str]
     method = "rule"
@@ -553,38 +558,52 @@ def selfcheck_node(state: dict) -> dict:
             verdict: SelfCheckResult = llm.with_structured_output(
                 SelfCheckResult
             ).invoke(prompt)
-            issues = verdict.issues
-            # LLM 质检 fail 即判不合格；同时保留规则版的硬指标（置信度/无命中）
+            # LLM 质检 fail 即判不合格；同时叠加规则硬指标与证据锚定硬校验
             rule_need, rule_issues = _rule_selfcheck(state)
-            need_human = (not verdict.passed) or rule_need
-            issues = issues or rule_issues
+            need_human = (not verdict.passed) or rule_need or (not report.passed)
+            issues = list(dict.fromkeys(verdict.issues + rule_issues + report.issues))
             method = "llm"
         except Exception as e:  # noqa: BLE001
             log("warning", "LLM 质检失败，降级规则质检", error=str(e))
-            need_human, issues = _rule_selfcheck(state)
+            rule_need, rule_issues = _rule_selfcheck(state)
+            need_human = rule_need or (not report.passed)
+            issues = list(dict.fromkeys(rule_issues + report.issues))
     else:
-        need_human, issues = _rule_selfcheck(state)
+        rule_need, rule_issues = _rule_selfcheck(state)
+        need_human = rule_need or (not report.passed)
+        issues = list(dict.fromkeys(rule_issues + report.issues))
 
     # 审核轮次与结论留档：前端可看到"第几轮、为什么打回、重写后是否通过"，
-    # 这是多 Agent 协作可观测的最小单元。
+    # 以及每条事实的原文证据链，这是多 Agent 协作可观测的最小单元。
     round_no = state.get("review_round", 0) + 1
     history = list(state.get("review_history", []))
+    evidence_summary = report.to_dict()
     history.append({
         "round": round_no,
         "passed": not need_human,
         "issues": list(issues),
         "method": method,
+        "evidence": {
+            "passed": evidence_summary["passed"],
+            "total_claims": evidence_summary["total_claims"],
+            "anchored": evidence_summary["anchored"],
+            "unanchored": evidence_summary["unanchored"],
+            "chains": evidence_summary["chains"],
+        },
     })
     metric_inc("tickemate_review_verdict_total",
                {"passed": str(not need_human).lower(), "method": method})
     trace_event(tid, "review", round=round_no, method=method,
-                issues=issues, need_human=need_human)
+                issues=issues, need_human=need_human,
+                evidence_passed=report.passed)
     verdict_txt = "通过" if not need_human else ("打回（" + "；".join(issues) + "）")
     return {
         "need_human": need_human,
         "review_issues": list(issues) if need_human else [],
         "review_round": round_no,
         "review_history": history,
+        "hard_check_passed": report.passed,
+        "evidence_report": evidence_summary,
         "trace": state.get("trace", []) + [f"审核[{method}]第{round_no}轮：{verdict_txt}"],
     }
 

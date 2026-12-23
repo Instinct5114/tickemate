@@ -97,7 +97,11 @@ class TicketOut(BaseModel):
     expert_name: str = Field("", description="专家展示名，如「物流专家」")
     review_history: list[dict] = Field(
         default_factory=list,
-        description="每轮审核结论 [{round, passed, issues, method}]，多 Agent 协作留痕",
+        description="每轮审核结论 [{round, passed, issues, method, evidence}]，多 Agent 协作留痕",
+    )
+    evidence_report: dict = Field(
+        default_factory=dict,
+        description="审核依据锚定报告：草稿每条事实的原文证据链与未锚定项",
     )
     conversation: list[ConversationTurn] = Field(
         default_factory=list, description="含本轮在内的完整对话历史，供前端持久化多轮"

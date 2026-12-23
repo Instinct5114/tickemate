@@ -309,6 +309,7 @@ def run_ticket(
         assigned_expert=result.get("assigned_expert", ""),
         expert_name=result.get("expert_name", ""),
         review_history=result.get("review_history", []),
+        evidence_report=result.get("evidence_report", {}),
         conversation=[ConversationTurn(**t) for t in full_convo],
         trace=result.get("trace", []),
         decision_id=decision_id,

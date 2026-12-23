@@ -3,6 +3,7 @@
 这四条锁的是"多 Agent 不是摆设"的证据链：
 路由真派单、权限真收窄、审核真能打回、回环真会收敛。
 """
+import uuid
 from unittest.mock import patch
 
 import pytest
@@ -131,7 +132,8 @@ def test_review_sends_draft_back_to_expert_and_it_revises():
                   SelfCheckResult(passed=True, issues=[])],
     )
     with patch("src.nodes.settings.use_llm", True), patch("src.nodes.get_llm", return_value=fake):
-        out = run_ticket("MA-RETRY-1", "退款多久到账", thread_id="MA-RETRY-1")
+        tid = f"MA-RETRY-1-{uuid.uuid4().hex[:8]}"
+        out = run_ticket(tid, "退款多久到账", thread_id=tid)
 
     assert len(out.review_history) == 2, "审核应执行两轮"
     assert out.review_history[0]["passed"] is False
@@ -149,7 +151,8 @@ def test_review_gives_up_after_max_round():
                   SelfCheckResult(passed=False, issues=["仍然编造时效"])],
     )
     with patch("src.nodes.settings.use_llm", True), patch("src.nodes.get_llm", return_value=fake):
-        out = run_ticket("MA-RETRY-2", "退款多久到账", thread_id="MA-RETRY-2")
+        tid = f"MA-RETRY-2-{uuid.uuid4().hex[:8]}"
+        out = run_ticket(tid, "退款多久到账", thread_id=tid)
 
     assert out.need_human is True
     assert out.handoff is not None
@@ -164,7 +167,8 @@ def test_low_confidence_fails_fast_without_retry():
         verdicts=[SelfCheckResult(passed=False, issues=["答非所问"])],
     )
     with patch("src.nodes.settings.use_llm", True), patch("src.nodes.get_llm", return_value=fake):
-        out = run_ticket("MA-RETRY-3", "有人吗", thread_id="MA-RETRY-3")
+        tid = f"MA-RETRY-3-{uuid.uuid4().hex[:8]}"
+        out = run_ticket(tid, "有人吗", thread_id=tid)
 
     assert out.need_human is True
     assert len(out.review_history) == 1, "不可修的问题不该重写"

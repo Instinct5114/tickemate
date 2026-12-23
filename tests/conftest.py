@@ -37,6 +37,14 @@ def _db():
     yield
 
 
+@pytest.fixture(autouse=True)
+def _clear_draft_cache():
+    """每个用例前清空进程内草稿缓存，避免同 query 的测试互相污染。"""
+    from src.cache import DRAFT_CACHE
+    DRAFT_CACHE.clear()
+    yield
+
+
 def pytest_terminal_summary(terminalreporter, exitstatus, config):
     """结尾汇总 skip 原因，避免"107 passed 1 skipped"让人误以为坏了。
 
