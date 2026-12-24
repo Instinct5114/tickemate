@@ -30,6 +30,15 @@ THREAD = "T-INTEGRATION-THREAD"
 def _require_real_instances():
     if not (os.getenv("DATABASE_URL") and os.getenv("REDIS_URL")):
         pytest.skip("需真实 PG/Redis：设置 DATABASE_URL 与 REDIS_URL 后运行")
+    from src.storage import storage_info
+    info = storage_info()
+    if info.get("backend") != "postgres":
+        pytest.skip(
+            "集成测试需要真实 PostgreSQL 后端；当前实际 backend="
+            f"{info.get('backend')}（{info.get('degraded_reason') or '未装 psycopg'}）。"
+            "Docker compose 已提供 PG/Redis 服务，只需在执行 pytest 的 Python 环境运行 "
+            "pip install -r requirements-prod.txt"
+        )
 
 
 @pytest.fixture(autouse=True)

@@ -194,6 +194,13 @@ def test_bat_ready_hints_are_ascii_only():
     assert all(ln.isascii() for ln in hints), "就绪提示含非 ASCII 字符"
 
 
+def test_integration_fixture_explains_missing_pg_driver():
+    """宿主机缺 psycopg 时集成测试应给出可执行的安装提示，而非一堆 SQL 报错。"""
+    script = (ROOT / "tests" / "integration" / "test_prod_stack.py").read_text(encoding="utf-8")
+    assert "storage_info()" in script
+    assert "pip install -r requirements-prod.txt" in script
+
+
 def test_fix_eol_converts_crlf_shell_script(tmp_path):
     """实证：CRLF 的 entrypoint 经 fix_eol.py 处理后变成 LF。"""
     import subprocess

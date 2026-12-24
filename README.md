@@ -278,9 +278,11 @@ CI 等价的真实集成测试（也可以在你本机跑，连 compose 起的�
 ```bash
 export DATABASE_URL=postgresql://tickemate:tickemate@127.0.0.1:5432/tickemate
 export REDIS_URL=redis://127.0.0.1:6379/0
-pip install -r requirements-prod.txt
-pytest -q -m integration tests/integration     # 预期 5 passed
+pip install -r requirements-prod.txt           # 宿主机 Python 必须装 psycopg/redis 驱动
+pytest -q -m integration tests/integration     # 预期 6 passed
 ```
+
+> PG/Redis 服务端由 `docker compose` 提供（映射到宿主机 5432 / 6379），**无需在 Windows 本机安装 PostgreSQL/Redis**。但宿主机直接跑 `pytest` 时，执行测试的 Python 环境必须装 `requirements-prod.txt`（含 `psycopg[binary]`、`redis`），否则会退回 SQLite 并在集成测试里报 `no such table: information_schema.tables`；此时用 `pip install -r requirements-prod.txt -r requirements-dev.txt` 补齐即可（Docker 镜像已自带生产驱动，无需改动）。
 
 双实例联调脚本（自动起两个 uvicorn 实例，共享同一 PG/Redis，验证跨实例限流、PostgresSaver 多轮记忆、Redis 缓存，跑完自动清理）：
 
