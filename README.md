@@ -211,7 +211,7 @@ tickemate/
 
 ## 开发进度
 
-> 全部 10 天计划已完成，并完成两轮企业级加固（v0.7 / v0.8 / v0.9）与 10 项企业级改造（进行中，已完成第①~⑥项）：**215 项单元测试全绿**（装了 `mcp` 时；未装则 212 passed + 1 skipped——`test_mcp.py` 整模块跳过，属预期，装 `pip install -r requirements-full.txt` 即恢复 215），另有 **6 项真实 PG/Redis 集成测试**（`pytest -m integration`，CI 用 service containers 跑）、26 条主评测 + 20 条独立检索评测 + 18 条对抗难例通过。第⑤项提供项目内一键启动真实 PG/Redis/PostgresSaver/Redis 限流与双实例联调脚本；第⑥项提供成本分级路由、token/费用归因与 ROI 基线对比（见下方对应章节）。
+> 全部 10 天计划已完成，并完成两轮企业级加固（v0.7 / v0.8 / v0.9）与 10 项企业级改造（进行中，已完成第①~⑦项）：**223 项单元测试全绿**（装了 `mcp` 时；未装则 220 passed + 1 skipped——`test_mcp.py` 整模块跳过，属预期，装 `pip install -r requirements-full.txt` 即恢复 223），另有 **7 项真实 PG/Redis 集成测试**（`pytest -m integration`，CI 用 service containers 跑）、26 条主评测 + 20 条独立检索评测 + 18 条对抗难例通过。第⑤项提供项目内一键启动真实 PG/Redis/PostgresSaver/Redis 限流与双实例联调脚本；第⑥项提供成本分级路由、token/费用归因与 ROI 基线对比；第⑦项提供默认鉴权、全量审计哈希链、数据留存/主体删除与一键合规自检（见下方对应章节）。
 
 | 天 | 任务 | 状态 |
 |---|---|---|
@@ -343,6 +343,34 @@ REDIS_URL=redis://127.0.0.1:6379/0 \
 python scripts/verify_cost_routing.py
 ```
 
+### 安全合规（第⑦项）
+
+默认安全、全量留痕、可删可查、可量化自检：
+
+| 能力 | 实现 |
+|---|---|
+| 鉴权默认开 | `AUTH_ENABLED=1`，白名单为空拒绝启动；`hmac.compare_digest` 常量时间比对；支持 `X-API-Key` / `Authorization: Bearer`；全局依赖防漏挂，仅 `/`、`/health`、`/metrics`、`/docs` 公开 |
+| CORS 收敛 | `CORS_ALLOW_ORIGINS` 默认仅本机演示来源，不再 `*`，`allow_credentials=False` |
+| 全量审计 | HTTP 中间件统一写 `audit_events`，含 actor/key 指纹、IP 指纹、动作、目标、状态、脱敏摘要；每行 `row_hash` 串成哈希链，PG 用事务级 advisory lock 保证多实例并发不断链 |
+| 数据留存/删除 | `DATA_RETENTION_DAYS=90`、`AUDIT_RETENTION_DAYS=365`；`POST /compliance/purge` 默认 `dry_run=true`；`POST /compliance/delete-subject?ticket_id=...` 按主体删除业务数据并保留删除审计 |
+| PII 与密钥脱敏 | 入口 `mask_pii` 覆盖手机号/身份证/银行卡/邮箱及 `sk-`/`ghp_`/`Bearer` 凭证；审计与人工反馈/备注入口二次脱敏；`/compliance/check` 扫描库内明文命中 |
+| 合规自检 | `GET /compliance/check` 输出 9 项实测清单（每项含证据与失败修复动作）；`/compliance/audit-verify` 验链；`/audit/events` 查流水 |
+
+```bat
+:: 已开启鉴权时，所有业务请求带 API_KEYS 中的 key
+curl -s -H "X-API-Key: change-me-in-prod" http://127.0.0.1:8000/compliance/check
+curl -s -H "X-API-Key: change-me-in-prod" http://127.0.0.1:8000/compliance/audit-verify
+curl -s -H "X-API-Key: change-me-in-prod" "http://127.0.0.1:8000/audit/events?limit=20"
+curl -s -X POST -H "X-API-Key: change-me-in-prod" "http://127.0.0.1:8000/compliance/purge?dry_run=true"
+
+:: 一键双实例真实联调（真实 PG/Redis，验证 401/200、PII、审计链、主体删除）
+set DATABASE_URL=postgresql://tickemate:tickemate@127.0.0.1:5432/tickemate
+set REDIS_URL=redis://127.0.0.1:6379/0
+python scripts\verify_compliance.py
+```
+
+> 从旧版 `.env`（`AUTH_ENABLED=0`）迁移：在 `.env` 设 `AUTH_ENABLED=1` 与随机 `API_KEYS`、`CORS_ALLOW_ORIGINS`，再跑 `scripts\dev_sync.bat start` 重建容器读取新环境；演示页 `web/demo.html` 和 Streamlit `ui/app.py` 都已提供 API Key 输入框。如果忘了配 key，服务会明确拒绝启动而不是悄悄放行。
+
 ---
 
 ## 可观测性
@@ -426,9 +454,9 @@ scrape_configs:
    > `fallbacks` +1，不会假装向量在工作。换 key 后先跑 `python3.11 -m scripts.check_embedding` 确认一次。
 2. **离线分类是规则匹配**：不配模型 key 时只识别典型关键词；配 `DEEPSEEK_API_KEY` 后切换为模型语义分类。
 3. **生产多实例架构已就绪**：业务存储、结果缓存、多轮记忆（`PostgresSaver`）与限流均已支持真实 PG/Redis 并经双实例联调验证；CI 以 service containers 跑真实集成测试，详见「真实 PG/Redis 本地复现」。
-4. **鉴权默认关闭**：公网演示链接开箱可用，靠限流防滥用；生产环境设 `AUTH_ENABLED=1` 并配 `API_KEYS` 白名单。
+4. **鉴权默认开启（第⑦项）**：`AUTH_ENABLED=1` 且白名单为空时服务拒绝启动；仅 `/`、`/health`、`/metrics`、`/docs` 公开，其余端点需 `X-API-Key` 或 `Authorization: Bearer`。本机若需临时免鉴权演示，显式设 `AUTH_ENABLED=0`。
 5. **缓存只覆盖"同措辞的小扰动"**：近重复判定用序列相似度（阈值 0.9），能命中"退款多久能到账 / 退款多久才能到账"，但命中不了"怎么改收货地址 / 如何修改收货地址"这类**同义改写**（相似度 0.67）。同义问题由检索层的同义词扩展解决，缓存层不猜——猜错就会把 A 问题的答案发给问 B 的客户。
-6. **缓存与限流都是进程内单例**：多实例部署时缓存命中率会按实例分摊、限流阈值也会各算各的，生产要换 Redis。这是已知边界，不是遗漏。
+6. **缓存与限流已支持 Redis 跨实例共享**（第⑤项）：配 `REDIS_URL` 后精确草稿缓存与 ZSET 限流均跨实例共享；`auto` 下 Redis 不可用会退回进程内并在 `/health` 披露，显式 `CACHE_BACKEND=redis` / `RATE_LIMIT_BACKEND=redis` 则绝不退回。
 7. **多 Agent 的调用成本**：一单正常路径是 `classify → (act) → draft → review` 最多 4 次模型调用。已做两处收敛：无客户/订单上下文时跳过 `act`；`review` 打回时跳过重复检索与工具调用只重写草稿。单模型多角色的成本仍高于单 Agent，这是用"角色隔离换质量"的明确代价。
 
 ---

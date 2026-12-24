@@ -17,8 +17,10 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 
-from . import __version__
+from . import __version__, audit
+from .audit import record_event as audit_record
 from .cache import DRAFT_CACHE
+from .compliance import compliance_check, delete_subject, purge_expired
 from .config import settings
 from .cost_router import route_info
 from .db import (add_hard_case, cost_stats, feedback_stats, feedback_stats_by_version,
@@ -32,9 +34,11 @@ from .kb_registry import (archive, audit_log, delete_entry, detect_conflicts,
                           list_entries, publish, upsert_entry)
 from .logging_conf import fallback_counts, read_trace, setup_logging
 from .metrics import inc as metric_inc, render as render_metrics
+from .pii import mask_pii
 from .rag import get_kb, load_kb_chunks_managed, rebuild_index
 from .schema import HealthOut, TicketIn, TicketOut
-from .security import guard, limiter_info
+from .security import (auth_info, client_ip_hash, guard, limiter_info,
+                       validate_auth_config)
 from .storage import storage_info
 from .tools import ALL_TOOLS
 
@@ -45,6 +49,7 @@ async def lifespan(_: FastAPI):
     注意：建库、预热检索放在这里，避免第一个请求承担初始化耗时。
     """
     setup_logging()
+    validate_auth_config()
     init_db()
     get_kb()
     yield
@@ -58,29 +63,70 @@ app = FastAPI(
         "置信度不足转人工。"
     ),
     lifespan=lifespan,
+    dependencies=[Depends(guard)],  # 全局守卫：任何端点都不可能漏鉴权/限流
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=[o.strip() for o in settings.cors_allow_origins.split(",") if o.strip()],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "X-API-Key", "Authorization"],
 )
 
 
-@app.middleware("http")
-async def _count_requests(request: Request, call_next):
-    """统计请求量。path 用**路由模板**而不是真实 URL：
+def _audit_target(request: Request) -> str:
+    """从 query 或 URL 路径提取审计目标（BaseHTTPMiddleware 外层取不到 path_params）。"""
+    for k in ("ticket_id", "decision_id", "queue_id", "case_id", "source"):
+        v = request.query_params.get(k)
+        if v:
+            return v
+    parts = [p for p in request.url.path.split("/") if p]
+    if not parts:
+        return ""
+    if parts[0] == "trace" and len(parts) >= 2:
+        return parts[1]
+    if parts[0] == "decisions" and len(parts) >= 2:
+        return parts[1]
+    if parts[0] == "human" and len(parts) >= 3 and parts[1] == "queue":
+        return parts[2]
+    if parts[0] == "hard-cases" and len(parts) >= 3 and parts[2] == "resolve":
+        return parts[1]
+    if parts[0] == "feedback" and len(parts) >= 3 and parts[2] == "adopt":
+        return parts[1]
+    return ""
 
-    /trace/T-123、/trace/T-456 必须归并成 /trace/{ticket_id}，
-    否则每个工单号都成一个独立标签，时序库几天就被打爆
-    （这是 Prometheus 标签基数最经典的坑）。
+
+@app.middleware("http")
+async def _count_and_audit(request: Request, call_next):
+    """统计请求量并写不可绕过的合规审计。
+
+    path 用**路由模板**而不是真实 URL：/trace/T-123 与 /trace/T-456 归并成
+    /trace/{ticket_id}，避免 Prometheus 标签基数爆炸。审计则只落指纹与脱敏摘要，
+    健康探针与指标抓取成功时不刷审计表。
     """
     response = await call_next(request)
     route = request.scope.get("route")
     path = getattr(route, "path", None) or "__unmatched__"
     metric_inc("tickemate_http_requests_total",
                {"path": path, "status": response.status_code})
+    status = response.status_code
+    if path in ("/metrics", "/health", "/") and status < 400:
+        return response
+    target = _audit_target(request)
+    action = ("auth.denied" if status == 401 else
+              "rate.limited" if status == 429 else
+              f"{request.method} {path}")
+    audit_record(
+        getattr(request.state, "actor", "anonymous"),
+        action,
+        target=target,
+        method=request.method,
+        path=path,
+        status=status,
+        detail={"query": dict(request.query_params)},
+        ip_hash=client_ip_hash(request),
+    )
     return response
 
 
@@ -162,6 +208,7 @@ def health() -> HealthOut:
         use_llm=settings.use_llm,
         fallbacks=dict(fallback_counts()),
         auth_enabled=settings.auth_enabled,
+        auth=auth_info(),
         rate_limit_enabled=settings.rate_limit_enabled,
         cache=DRAFT_CACHE.stats(),
         retrieval=_retrieval_info(),
@@ -174,10 +221,10 @@ def health() -> HealthOut:
 
 
 @app.post("/tickets/process", response_model=TicketOut)
-def process_ticket(payload: TicketIn, _=Depends(guard)) -> TicketOut:
+def process_ticket(payload: TicketIn, request: Request, _=Depends(guard)) -> TicketOut:
     """处理一条工单。thread_id 缺省用工单号，传入相同值即为同一会话（多轮）。"""
     try:
-        return run_ticket(
+        out = run_ticket(
             ticket_id=payload.ticket_id,
             content=payload.content,
             customer_id=payload.customer_id,
@@ -187,6 +234,12 @@ def process_ticket(payload: TicketIn, _=Depends(guard)) -> TicketOut:
             history=[h.model_dump() for h in payload.history] or None,
             customer_tier=payload.customer_tier,
         )
+        audit_record(getattr(request.state, "actor", "anonymous"), "ticket.process",
+                     target=payload.ticket_id, method="POST", path="/tickets/process",
+                     status=200, detail={"category": out.category,
+                                         "assigned_expert": out.assigned_expert,
+                                         "need_human": out.need_human})
+        return out
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=f"处理失败：{e}") from e
 
@@ -209,10 +262,12 @@ def feedback(ticket_id: str, ai_draft: str, human_reply: str,
     从而按版本归因效果；不传则走兼容路径，行为与旧版一致。
     大幅改写/弃用/转人工的反馈会自动沉淀进难例池。
     """
+    # 人工录入可能带明文 PII，入库前统一脱敏（第⑦项）
+    ai_draft, human_reply = mask_pii(ai_draft), mask_pii(human_reply)
     if decision_id is not None:
         return {"ok": True, **save_feedback_with_context(
             ticket_id, ai_draft, human_reply, category or "", adopted,
-            decision_id, query or "")}
+            decision_id, mask_pii(query or ""))}
     fid = save_feedback(ticket_id, ai_draft, human_reply, category or "", adopted)
     return {"ok": True, "feedback_id": fid}
 
@@ -347,7 +402,7 @@ def human_claim(queue_id: int, assignee: str, _=Depends(guard)) -> dict:
 def human_note(queue_id: int, note: str, actor: str = "", _=Depends(guard)) -> dict:
     """追加处置备注，不改变工单状态。"""
     try:
-        return {"ok": True, "item": add_note(queue_id, note, actor)}
+        return {"ok": True, "item": add_note(queue_id, mask_pii(note), actor)}
     except KeyError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except ValueError as e:
@@ -360,7 +415,8 @@ def human_resolve(queue_id: int, resolution: str, actor: str = "",
                   _=Depends(guard)) -> dict:
     """结单并自动回流：写反馈、算改写幅度、按规则沉淀难例，无需再手工调 /feedback。"""
     try:
-        return {"ok": True, "item": resolve(queue_id, resolution, actor, adopted, to_hard_case)}
+        return {"ok": True, "item": resolve(queue_id, mask_pii(resolution), actor,
+                                            adopted, to_hard_case)}
     except KeyError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except ValueError as e:
@@ -489,3 +545,42 @@ def kb_preview() -> dict:
 def trace(ticket_id: str) -> dict:
     """回看某条工单的节点轨迹，调试用。"""
     return {"ticket_id": ticket_id, "events": read_trace(ticket_id)}
+
+
+# ------------------------------------------------------------------ 合规（第⑦项）
+
+@app.get("/compliance/check")
+def compliance_check_api() -> dict:
+    """可执行合规自检：鉴权/CORS/审计链/PII/留存/真实后端逐项实测。"""
+    return compliance_check()
+
+
+@app.get("/compliance/audit-verify")
+def compliance_audit_verify() -> dict:
+    """校验审计哈希链，返回篡改行与断链位置。"""
+    return audit.verify_chain()
+
+
+@app.get("/audit/events")
+def audit_events_api(limit: int = 100, action: Optional[str] = None,
+                     actor: Optional[str] = None) -> dict:
+    """按操作人/动作查询审计流水（只含 key 指纹与脱敏摘要）。"""
+    return {
+        "events": audit.list_events(limit=limit, action=action, actor=actor),
+        "stats": audit.audit_stats(),
+    }
+
+
+@app.post("/compliance/purge")
+def compliance_purge_api(dry_run: bool = True) -> dict:
+    """按留存策略清理过期业务/审计数据；默认 dry_run=true 只统计。"""
+    return purge_expired(dry_run=dry_run)
+
+
+@app.post("/compliance/delete-subject")
+def compliance_delete_subject_api(ticket_id: str, actor: str = "system") -> dict:
+    """按工单主体删除全部关联业务数据，并留一条删除审计。"""
+    try:
+        return delete_subject(ticket_id, actor=actor)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e

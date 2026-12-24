@@ -116,6 +116,25 @@ CREATE TABLE IF NOT EXISTS cost_events (
 CREATE INDEX IF NOT EXISTS idx_cost_events_decision ON cost_events(decision_id);
 CREATE INDEX IF NOT EXISTS idx_cost_events_tier ON cost_events(tier);
 CREATE INDEX IF NOT EXISTS idx_cost_events_time ON cost_events(created_at);
+
+-- 全量合规审计（第⑦项）：带哈希链，任何读写留痕且可验篡改
+CREATE TABLE IF NOT EXISTS audit_events (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts          TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    actor       TEXT NOT NULL DEFAULT 'anonymous',
+    action      TEXT NOT NULL,
+    target      TEXT NOT NULL DEFAULT '',
+    method      TEXT NOT NULL DEFAULT '',
+    path        TEXT NOT NULL DEFAULT '',
+    status      INTEGER NOT NULL DEFAULT 0,
+    detail      TEXT NOT NULL DEFAULT '',
+    ip_hash     TEXT NOT NULL DEFAULT '',
+    prev_hash   TEXT NOT NULL DEFAULT '',
+    row_hash    TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_events(ts);
+CREATE INDEX IF NOT EXISTS idx_audit_actor ON audit_events(actor);
+CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_events(action);
 """
 
 SEED_CUSTOMERS = [
@@ -300,8 +319,8 @@ def init_db(reset: bool = False) -> None:
     with get_conn() as conn:
         cur = conn.cursor()
         if reset:
-            for t in ("cost_events", "human_events", "human_queue", "hard_cases",
-                      "decisions", "feedback", "tickets", "customers", "orders"):
+            for t in ("audit_events", "cost_events", "human_events", "human_queue",
+                      "hard_cases", "decisions", "feedback", "tickets", "customers", "orders"):
                 cur.execute(f"DROP TABLE IF EXISTS {t}")
         cur.executescript(SCHEMA)
         # 知识库注册表建表（第②项）。放在这里而非单独入口，保证任何

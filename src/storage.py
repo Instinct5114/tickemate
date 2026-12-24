@@ -40,7 +40,7 @@ _PRAGMA = re.compile(r"^\s*PRAGMA\b", re.IGNORECASE)
 # 只有带 BIGSERIAL id 的表才能 RETURNING id；tickets/customers/orders 主键是业务 ID
 _ID_TABLES = frozenset({
     "feedback", "decisions", "hard_cases", "kb_entries", "kb_audit",
-    "human_queue", "human_events",
+    "human_queue", "human_events", "audit_events",
 })
 
 
@@ -184,6 +184,18 @@ CREATE TABLE IF NOT EXISTS human_events (
     actor TEXT, detail TEXT, created_at TIMESTAMPTZ DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_he_queue ON human_events(queue_id, id);
+
+CREATE TABLE IF NOT EXISTS audit_events (
+    id          BIGSERIAL PRIMARY KEY, ts TIMESTAMPTZ DEFAULT NOW(),
+    actor       TEXT NOT NULL DEFAULT 'anonymous', action TEXT NOT NULL,
+    target      TEXT NOT NULL DEFAULT '', method TEXT NOT NULL DEFAULT '',
+    path        TEXT NOT NULL DEFAULT '', status INTEGER NOT NULL DEFAULT 0,
+    detail      TEXT NOT NULL DEFAULT '', ip_hash TEXT NOT NULL DEFAULT '',
+    prev_hash   TEXT NOT NULL DEFAULT '', row_hash TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_events(ts);
+CREATE INDEX IF NOT EXISTS idx_audit_actor ON audit_events(actor);
+CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_events(action);
 """
 
 

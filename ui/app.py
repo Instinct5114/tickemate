@@ -21,6 +21,10 @@ st.caption("分类 → 检索 → 自主工具调用 → 草稿 → 置信度不
 with st.sidebar:
     st.subheader("运行参数")
     st.code(f"API：{API_BASE}", language="text")
+    # 第⑦项：鉴权默认开，控制台需带 API_KEYS 中的 key
+    api_key = st.text_input("API Key（鉴权开启时必填）",
+                            value=os.getenv("API_KEY", ""), type="password")
+    auth_headers = {"X-API-Key": api_key.strip()} if api_key.strip() else {}
     try:
         h = requests.get(f"{API_BASE}/health", timeout=3).json()
         st.success(f"服务在线 · 模型 {h.get('model')} · 工具 {h.get('tools')} 个")
@@ -33,7 +37,8 @@ with st.sidebar:
     customer_id = st.text_input("客户号（可空）", value="")
     st.divider()
     if st.button("查看工单分布"):
-        st.json(requests.get(f"{API_BASE}/tickets/stats", timeout=5).json())
+        st.json(requests.get(f"{API_BASE}/tickets/stats", headers=auth_headers,
+                             timeout=5).json())
 
 content = st.text_area(
     "客户原始描述",
@@ -48,6 +53,7 @@ if st.button("🚀 提交处理", type="primary"):
                 f"{API_BASE}/tickets/process",
                 json={"ticket_id": ticket_id, "content": content,
                       "customer_id": customer_id or None, "order_id": order_id or None},
+                headers=auth_headers,
                 timeout=60,
             )
             resp.raise_for_status()
@@ -103,7 +109,7 @@ if out := st.session_state.get("last"):
                                   "ai_draft": out["draft_reply"],
                                   "human_reply": human,
                                   "category": out["category"]},
-                          timeout=10).json()
+                          headers=auth_headers, timeout=10).json()
         st.success(f"已保存，feedback_id={r['feedback_id']}")
 
     if out["need_human"] and out["handoff"]:

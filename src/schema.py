@@ -130,6 +130,8 @@ class HealthOut(BaseModel):
     fallbacks: dict[str, int] = Field(default_factory=dict,
                                       description="进程内降级/异常计数，用于可观测性")
     auth_enabled: bool = False
+    auth: dict = Field(default_factory=dict,
+                       description="鉴权实况：enabled/key_count/public_paths（不泄露 key 明文）")
     rate_limit_enabled: bool = False
     cache: dict = Field(default_factory=dict,
                         description="结果缓存统计：size/hits/misses/hit_rate")

@@ -68,17 +68,24 @@ class Settings:
     port: int = int(os.getenv("PORT", "8000"))
     hf_endpoint: str = os.getenv("HF_ENDPOINT", "")
 
-    # ---- 安全：鉴权与限流（企业级接口必备）
-    # 鉴权默认关闭，保证公网演示开箱可用；生产环境置 1 并配 API_KEYS 白名单。
-    auth_enabled: bool = _b("AUTH_ENABLED", False)
+    # ---- 安全合规（第⑦项）：鉴权默认开，白名单不为空才允许启动
+    auth_enabled: bool = _b("AUTH_ENABLED", True)
     api_keys: str = os.getenv("API_KEYS", "")          # 逗号分隔的白名单
     demo_api_key: str = os.getenv("DEMO_API_KEY", "")  # 演示页专用 key（开启鉴权时前端带上）
+    # CORS 不默认通配：只允许本机演示页来源，生产用 CORS_ALLOW_ORIGINS 显式配置
+    cors_allow_origins: str = os.getenv(
+        "CORS_ALLOW_ORIGINS", "http://127.0.0.1:8000,http://127.0.0.1:8501"
+    )
     # 限流默认开启：即使鉴权关闭，也能防匿名刷接口烧掉 LLM 额度。
     rate_limit_enabled: bool = _b("RATE_LIMIT_ENABLED", True)
     rate_limit_qpm: int = int(os.getenv("RATE_LIMIT_QPM", "30"))    # 每客户端每分钟请求数
     rate_limit_day: int = int(os.getenv("RATE_LIMIT_DAY", "1000"))  # 每客户端每日请求数
     # auto：配了 REDIS_URL 且 Redis 可用则跨实例共享计数，否则退化为进程内内存
     rate_limit_backend: str = os.getenv("RATE_LIMIT_BACKEND", "auto")
+    # 数据留存与 PII 策略（第⑦项）：业务数据默认 90 天，审计留 365 天
+    data_retention_days: int = int(os.getenv("DATA_RETENTION_DAYS", "90"))
+    audit_retention_days: int = int(os.getenv("AUDIT_RETENTION_DAYS", "365"))
+    pii_policy: str = os.getenv("PII_POLICY", "strict")  # strict=mask + 入库前再脱敏
 
     # ---- 模型调用韧性：超时 + 重试
     # 不设超时是大忌：上游卡住会一直占着工作线程，几个请求就能把服务拖垮。

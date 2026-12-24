@@ -1,21 +1,20 @@
-"""接口安全：API Key 鉴权 + 滑动窗口限流（内存 / Redis 跨实例）。
+"""接口安全（第⑦项）：API Key 鉴权默认开 + 滑动窗口限流（内存 / Redis 跨实例）。
 
-为什么要有这一层：
-公网演示链接对所有人开放，若不设防，任何人都能刷 /tickets/process，
-直接烧掉 DeepSeek 额度。企业级接口至少要能回答两个问题：
-    1. 谁在调？（鉴权）
-    2. 调多快、调多少？（限流）
+企业级接口至少要能回答两个问题：谁在调？（鉴权）调多快、调多少？（限流）
 
 设计取舍：
-- 鉴权默认关闭（AUTH_ENABLED=0），保证演示链接开箱可用；生产置 1 并配白名单。
-- 限流默认开启，即便鉴权关闭也能兜住匿名刷量；阈值可用环境变量调。
+- 鉴权默认开启（AUTH_ENABLED=1），白名单为空时启动即失败，绝不"开着门却以为上锁了"；
+  仅 /、/health、/metrics、/docs、/openapi.json、/redoc 公开，其余全局守卫。
+- Key 用 hmac.compare_digest 常量时间比对，只落 SHA-256 指纹，不落明文；
+  支持 X-API-Key 与 Authorization: Bearer 两种传法。
+- 限流默认开启，即便关闭鉴权也能兜住匿名刷量；阈值可用环境变量调。
 - RATE_LIMIT_BACKEND=auto|memory|redis：auto 下配了 REDIS_URL 就走 Redis
-  ZSET 原子 Lua 脚本，多实例共享同一计数；Redis 不可用时降级内存并在
-  /health 的 rate_limit.degraded_reason 如实披露，不静默失效。
+  ZSET 原子 Lua 脚本，多实例共享同一计数；显式 redis 绝不退回内存。
 """
 from __future__ import annotations
 
 import hashlib
+import hmac
 import threading
 import time
 import uuid
@@ -25,6 +24,11 @@ from fastapi import Header, HTTPException, Request
 
 from .config import settings
 from .logging_conf import log
+
+# 监控抓取、健康检查与演示首页公开；其余所有端点由全局依赖 guard 覆盖
+PUBLIC_PATHS = frozenset({
+    "/", "/health", "/metrics", "/docs", "/openapi.json", "/redoc",
+})
 
 
 class SlidingWindowLimiter:
@@ -192,29 +196,83 @@ def reset_limiter() -> None:
     _limiter.reset()
 
 
+def allowed_keys() -> set[str]:
+    """有效白名单：API_KEYS 与 DEMO_API_KEY 合并，空白项剔除。"""
+    return {k.strip() for k in (settings.api_keys + "," + settings.demo_api_key).split(",")
+            if k.strip()}
+
+
+def key_fingerprint(key: str) -> str:
+    """只保留 key 的 SHA-256 前 12 位，用于审计/限流，不落明文。"""
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
+
+
+def client_ip_hash(request: Request) -> str:
+    """IP 同样只落指纹，避免明文 IP 进入审计日志。"""
+    forwarded = (getattr(request, "headers", {}) or {}).get("x-forwarded-for", "")
+    ip = forwarded.split(",")[0].strip() if forwarded else (
+        request.client.host if getattr(request, "client", None) else "unknown"
+    )
+    return key_fingerprint(ip)
+
+
+def validate_auth_config() -> None:
+    """启动自检：鉴权开启但白名单为空时拒绝启动，杜绝假安全。"""
+    if settings.auth_enabled and not allowed_keys():
+        raise RuntimeError(
+            "AUTH_ENABLED=1 但 API_KEYS / DEMO_API_KEY 均为空，拒绝以无白名单状态启动；"
+            "请在 .env 设置 API_KEYS=<至少一把足够随机的 key>"
+        )
+
+
+def auth_info() -> dict:
+    """给 /health 与合规自检披露鉴权真实配置，不泄露 key 内容。"""
+    return {
+        "enabled": bool(settings.auth_enabled),
+        "key_count": len(allowed_keys()),
+        "public_paths": sorted(PUBLIC_PATHS),
+        "header": "X-API-Key 或 Authorization: Bearer",
+    }
+
+
 def _client_id(request: Request, api_key: str | None) -> str:
-    """限流口径：有 key 用 key，无 key 退回 IP。"""
+    """限流口径：有 key 用 key 指纹，无 key 退回 IP 指纹，不落明文。"""
     if api_key:
-        return f"key:{api_key}"
-    forwarded = request.headers.get("x-forwarded-for", "")
-    ip = forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else "unknown")
-    return f"ip:{ip}"
+        return f"key:{key_fingerprint(api_key)}"
+    return f"ip:{client_ip_hash(request)}"
+
+
+def _extract_key(request: Request, x_api_key: str | None) -> str | None:
+    if x_api_key:
+        return x_api_key
+    auth = (getattr(request, "headers", {}) or {}).get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return None
 
 
 def guard(
     request: Request,
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
 ) -> None:
-    """FastAPI 依赖：先鉴权，再限流。任一不过直接抛 HTTPException。"""
-    if settings.auth_enabled:
-        allowed = {k.strip() for k in settings.api_keys.split(",") if k.strip()}
-        if not x_api_key or x_api_key not in allowed:
-            log("warning", "鉴权失败", client=_client_id(request, x_api_key))
+    """全局 FastAPI 依赖：公开路径放行，其余先鉴权再限流；actor 供审计中间件使用。"""
+    path = getattr(getattr(request, "url", None), "path", "") or ""
+    is_public = path in PUBLIC_PATHS
+    ak = _extract_key(request, x_api_key)
+    actor = f"key:{key_fingerprint(ak)}" if ak else "anonymous"
+    if hasattr(request, "state"):
+        request.state.actor = actor
+        request.state.api_key = ak
+
+    if settings.auth_enabled and not is_public:
+        allowed = allowed_keys()
+        if not ak or not any(hmac.compare_digest(ak, k) for k in allowed):
+            log("warning", "鉴权失败", actor=actor, path=path)
             raise HTTPException(status_code=401, detail="无效或缺失的 API Key")
 
-    if settings.rate_limit_enabled:
-        cid = _client_id(request, x_api_key)
+    if settings.rate_limit_enabled and not is_public:
+        cid = _client_id(request, ak)
         ok, window = _limiter.check(cid)
         if not ok:
-            log("warning", "触发限流", client=cid, window=window)
+            log("warning", "触发限流", actor=actor, path=path, window=window)
             raise HTTPException(status_code=429, detail=f"请求过于频繁，请稍后再试（{window}额度已用尽）")

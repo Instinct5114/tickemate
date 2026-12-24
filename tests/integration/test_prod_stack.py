@@ -204,3 +204,24 @@ def test_cost_events_persist_in_real_postgres():
     expected_rate = (round(roi["total"]["saved_cost_cny"] / roi["total"]["baseline_cost_cny"], 4)
                      if roi["total"]["baseline_cost_cny"] > 0 else None)
     assert roi["total"]["saving_rate"] == expected_rate
+
+
+def test_compliance_audit_chain_in_real_postgres():
+    """第⑦项：真实 PG 下审计链、PII 脱敏与合规自检关键项。"""
+    from src import audit, compliance
+
+    assert audit.record_event(
+        "key:op-real", "compliance.integration", target=TID, status=200,
+        detail={"phone": "13812345678", "key": "sk-secret-value"},
+    ) is True
+    chain = audit.verify_chain()
+    assert chain["ok"] is True and chain["total"] >= 1
+    ev = audit.list_events(limit=5, action="compliance.integration")
+    assert ev and ev[0]["actor"] == "key:op-real"
+    assert "13812345678" not in ev[0]["detail"], "审计不得落明文 PII"
+    assert "sk-secret-value" not in ev[0]["detail"], "审计不得落明文密钥"
+    chk = compliance.compliance_check()
+    by_id = {x["id"]: x for x in chk["items"]}
+    assert by_id["audit_writable"]["ok"] is True
+    assert by_id["audit_chain_intact"]["ok"] is True
+    assert by_id["prod_backends_real"]["ok"] is True

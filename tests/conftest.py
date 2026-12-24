@@ -25,7 +25,9 @@ _test_env = {
     "LOG_DIR": os.path.join(TMP, "logs"),
     "EMBEDDING_BACKEND": "keyword",      # 关键词检索零依赖，测试可复现
     "KB_DIR": os.path.join(ROOT, "data", "kb"),
-    "AUTH_ENABLED": "0",
+    "AUTH_ENABLED": "0",                 # 单测隔离；鉴权默认开与失败路径由 test_compliance.py 专测
+    "API_KEYS": "",
+    "DEMO_API_KEY": "",
 }
 if not _IS_INTEGRATION:
     _test_env.update({

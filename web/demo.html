@@ -218,6 +218,8 @@
         </select>
         <span>关联订单</span>
         <select id="login-order" style="border:1px solid var(--line);border-radius:7px;padding:4px 8px;font:inherit;font-size:12px;color:var(--ink);background:#fff"></select>
+        <span style="margin-left:auto">API Key</span>
+        <input id="api-key" type="password" placeholder="鉴权开启时填写" style="width:130px;border:1px solid var(--line);border-radius:7px;padding:4px 8px;font:inherit;font-size:12px;color:var(--ink)" />
       </div>
       <div class="chat-body" id="chat-body">
         <div class="bubble bot">您好，我是智能客服小 T，请问有什么可以帮您？</div>
@@ -255,6 +257,16 @@ function onUserChange(){
     .map(o=>`<option value="${o.id}">${o.id} · ${o.s}</option>`).join('');
 }
 onUserChange();  // 初始化订单下拉
+// 第⑦项：鉴权默认开，演示页支持填写 API Key 并记住在当前浏览器（不落服务端）
+const apiKeyInput = $('api-key');
+try { apiKeyInput.value = localStorage.getItem('tickemate_api_key') || ''; } catch(e) {}
+apiKeyInput.addEventListener('change', ()=>{
+  try { localStorage.setItem('tickemate_api_key', apiKeyInput.value.trim()); } catch(e) {}
+});
+function apiHeaders(){
+  const k = apiKeyInput.value.trim();
+  return Object.assign({'Content-Type':'application/json'}, k ? {'X-API-Key':k} : {});
+}
 // 多轮：按登录客户固定 thread_id，并维护对话历史传给后端，实现"接着上一轮聊"。
 // 切换登录客户时重置会话，避免把 A 的对话带到 B。
 let convHistory = [];
@@ -298,7 +310,7 @@ async function sendUser(){
     const cid = $('login-user').value;
     const oid = $('login-order').value;
     const r = await fetch('/tickets/process', {method:'POST',
-      headers:{'Content-Type':'application/json'},
+      headers:apiHeaders(),
       body: JSON.stringify({ticket_id:currentThread, thread_id:currentThread, content:text,
         customer_id:cid, order_id:oid, history:convHistory})});
     const d = await r.json();
@@ -356,7 +368,7 @@ $('go').onclick = async () => {
   try{
     const payload = {ticket_id:$('tid').value||'T-DEMO-001', content,
       customer_id:$('cid').value||null, order_id:$('oid').value||null};
-    const r = await fetch('/tickets/process',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    const r = await fetch('/tickets/process',{method:'POST',headers:apiHeaders(),body:JSON.stringify(payload)});
     if(!r.ok){ const e=await r.json().catch(()=>({detail:r.statusText})); throw new Error(e.detail||'请求失败'); }
     const d = await r.json();
     render(d);
