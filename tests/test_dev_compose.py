@@ -188,7 +188,7 @@ def test_windows_crlf_cannot_break_container_shebang():
 def test_bat_ready_hints_are_ascii_only():
     """chcp 65001 下含中文的长 echo 行会被 cmd 误解析成命令，就绪提示保持纯 ASCII。"""
     script = (ROOT / "scripts" / "dev_sync.bat").read_text(encoding="utf-8")
-    ready = script.split(":ready", 1)[1].split(":update", 1)[0]
+    ready = script.split("\n:ready\n", 1)[1].split("\n:update\n", 1)[0]
     hints = [ln for ln in ready.splitlines() if ln.strip().startswith("echo ")]
     assert len(hints) >= 4
     assert all(ln.isascii() for ln in hints), "就绪提示含非 ASCII 字符"
