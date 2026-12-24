@@ -51,7 +51,7 @@ echo.
 echo [OK] 同步已生效：修改本地 src\ / ui\ / data\kb\ 下的文件，Docker 会自动热重载
 echo      改知识库 md 后执行一次：scripts\dev_sync.bat reindex
 echo      同步/升级用 Git：scripts\dev_sync.bat update（不解压、不重建容器）
-echo      本地改动提交推送：先 git add -A，再 git commit，再 git push
+echo      本地改动提交后执行 scripts\dev_sync.bat update 同步
 exit /b 0
 
 :update
