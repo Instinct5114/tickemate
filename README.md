@@ -354,7 +354,7 @@ python scripts/verify_cost_routing.py
 | 全量审计 | HTTP 中间件统一写 `audit_events`，含 actor/key 指纹、IP 指纹、动作、目标、状态、脱敏摘要；每行 `row_hash` 串成哈希链，PG 用事务级 advisory lock 保证多实例并发不断链 |
 | 数据留存/删除 | `DATA_RETENTION_DAYS=90`、`AUDIT_RETENTION_DAYS=365`；`POST /compliance/purge` 默认 `dry_run=true`；`POST /compliance/delete-subject?ticket_id=...` 按主体删除业务数据并保留删除审计 |
 | PII 与密钥脱敏 | 入口 `mask_pii` 覆盖手机号/身份证/银行卡/邮箱及 `sk-`/`ghp_`/`Bearer` 凭证；审计与人工反馈/备注入口二次脱敏；`/compliance/check` 扫描库内明文命中 |
-| 合规自检 | `GET /compliance/check` 输出 9 项实测清单（每项含证据与失败修复动作）；`/compliance/audit-verify` 验链；`/audit/events` 查流水 |
+| 合规自检 | `GET /compliance/check` 固定输出 9 项清单（每项含证据/跳过理由与失败修复动作）；dev 本地后端为 8 项实测 + `prod_backends_real` 标记 `skipped`（不适用），启用真实 PG/Redis 后 9/9 全实测；`/compliance/audit-verify` 验链；`/audit/events` 查流水 |
 
 ```bat
 :: 已开启鉴权时，所有业务请求带 API_KEYS 中的 key

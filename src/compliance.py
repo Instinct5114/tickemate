@@ -127,12 +127,22 @@ def pii_scan(limit_per_column: int = 5000) -> dict:
 
 
 def compliance_check() -> dict:
-    """输出可执行自检清单：每一项都有实测证据与失败时的修复动作。"""
+    """输出固定 9 项自检清单：每一项都有实测证据/跳过理由与失败时的修复动作。
+
+    dev 模式（实际使用 SQLite/内存后端）下第 9 项标记为 skipped，不虚报为通过；
+    实际启用 PostgreSQL/Redis 时该项才会实测。
+    """
     items: list[dict] = []
 
-    def add(cid: str, title: str, ok: bool, detail: str, fix: str = "") -> None:
-        items.append({"id": cid, "title": title, "ok": bool(ok),
-                      "detail": detail, "fix": fix if not ok else ""})
+    def add(cid: str, title: str, ok: bool | None, detail: str,
+            fix: str = "", status: str | None = None) -> None:
+        st = status or ("pass" if ok else "fail")
+        items.append({
+            "id": cid, "title": title,
+            "ok": bool(ok) if st != "skipped" else None,
+            "status": st, "detail": detail,
+            "fix": fix if st == "fail" else "",
+        })
 
     a = auth_info()
     add("auth_enabled", "鉴权默认开启", settings.auth_enabled,
@@ -172,25 +182,40 @@ def compliance_check() -> dict:
         f"业务={settings.data_retention_days} 天，审计={settings.audit_retention_days} 天",
         "在 .env 设 DATA_RETENTION_DAYS / AUDIT_RETENTION_DAYS 为正整数")
 
-    # 第⑤项显式真实后端时，顺带核对没有降级
-    if settings.db_backend == "postgres" or settings.cache_backend == "redis":
-        from .cache import DRAFT_CACHE
-        from .security import limiter_info
-        from .storage import storage_info
-        st, ck, ca, rl = (storage_info(), storage_info()["checkpointer_info"],
-                          DRAFT_CACHE.stats(), limiter_info())
+    # 第⑤项真实后端核对：只要实际启用或显式要求 PG/Redis 就实测，否则显式 skipped
+    from .cache import DRAFT_CACHE
+    from .security import limiter_info
+    from .storage import storage_info
+    st = storage_info()
+    ck, ca, rl = st["checkpointer_info"], DRAFT_CACHE.stats(), limiter_info()
+    prod_active = (
+        settings.db_backend == "postgres" or settings.cache_backend == "redis"
+        or st["backend"] == "postgres" or ck["backend"] == "postgres"
+        or ca["backend"] == "redis" or rl["backend"] == "redis"
+    )
+    if prod_active:
         real = (st["backend"] == "postgres" and ck["backend"] == "postgres"
                 and ca["backend"] == "redis" and rl["backend"] == "redis")
         detail = (f"storage={st['backend']} ckpt={ck['backend']} "
                   f"cache={ca['backend']} rl={rl['backend']}")
-        add("prod_backends_real", "显式配置下无降级", real, detail,
-            "补齐 psycopg/redis 驱动与 compose 实例，显式后端绝不退回 SQLite/内存")
+        add("prod_backends_real", "真实后端无降级", real, detail,
+            "补齐 psycopg/redis 驱动与 compose 实例，显式后端绝不退回 SQLite/内存",
+            status="pass" if real else "fail")
+    else:
+        add("prod_backends_real", "真实后端无降级", None,
+            "当前为 dev 本地后端（SQLite/内存），未启用 PostgreSQL/Redis，本项不适用；"
+            "配置 DATABASE_URL/REDIS_URL 与驱动后自动实测",
+            status="skipped")
 
-    passed = sum(1 for x in items if x["ok"])
+    passed = sum(1 for x in items if x["status"] == "pass")
+    failed = sum(1 for x in items if x["status"] == "fail")
+    skipped = sum(1 for x in items if x["status"] == "skipped")
     return {
-        "ok": passed == len(items),
+        "ok": failed == 0,
+        "mode": "prod" if prod_active else "dev",
         "checked_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
-        "summary": {"passed": passed, "failed": len(items) - passed, "total": len(items)},
+        "summary": {"passed": passed, "failed": failed, "skipped": skipped,
+                    "total": len(items)},
         "items": items,
         "retention": retention_info(),
     }

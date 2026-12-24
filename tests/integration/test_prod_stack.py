@@ -206,7 +206,7 @@ def test_cost_events_persist_in_real_postgres():
     assert roi["total"]["saving_rate"] == expected_rate
 
 
-def test_compliance_audit_chain_in_real_postgres():
+def test_compliance_audit_chain_in_real_postgres(monkeypatch):
     """第⑦项：真实 PG 下审计链、PII 脱敏与合规自检关键项。"""
     from src import audit, compliance
 
@@ -220,8 +220,17 @@ def test_compliance_audit_chain_in_real_postgres():
     assert ev and ev[0]["actor"] == "key:op-real"
     assert "13812345678" not in ev[0]["detail"], "审计不得落明文 PII"
     assert "sk-secret-value" not in ev[0]["detail"], "审计不得落明文密钥"
+    # conftest 为单元隔离关了鉴权；这里补回合规运行配置，验证真实 PG 下完整 9 项
+    from src.config import settings
+    monkeypatch.setattr(settings, "auth_enabled", True)
+    monkeypatch.setattr(settings, "api_keys", "integration-key")
+    monkeypatch.setattr(settings, "rate_limit_enabled", True)
+    monkeypatch.setattr(settings, "cors_allow_origins", "http://127.0.0.1:8501")
     chk = compliance.compliance_check()
     by_id = {x["id"]: x for x in chk["items"]}
+    assert chk["summary"] == {"passed": 9, "failed": 0, "skipped": 0, "total": 9}
+    assert chk["mode"] == "prod" and chk["ok"] is True
     assert by_id["audit_writable"]["ok"] is True
     assert by_id["audit_chain_intact"]["ok"] is True
+    assert by_id["prod_backends_real"]["status"] == "pass"
     assert by_id["prod_backends_real"]["ok"] is True

@@ -154,7 +154,16 @@ def test_api_auth_audit_and_compliance_endpoints(isolated_db, monkeypatch):
 
         chk = client.get("/compliance/check", headers=h).json()
         assert chk["ok"] is True, chk["items"]
-        assert all(x["ok"] for x in chk["items"])
+        # 清单恒为 9 项；dev 无显式生产后端时第 9 项明确 skipped，不虚报为通过
+        assert chk["summary"]["total"] == 9
+        assert chk["summary"]["skipped"] == 1
+        assert chk["summary"]["failed"] == 0
+        assert chk["mode"] == "dev"
+        by_id = {x["id"]: x for x in chk["items"]}
+        assert by_id["prod_backends_real"]["status"] == "skipped"
+        assert by_id["prod_backends_real"]["ok"] is None
+        assert all(x["status"] == "pass" for x in chk["items"]
+                   if x["id"] != "prod_backends_real")
 
         assert client.get("/compliance/audit-verify", headers=h).json()["ok"] is True
         assert client.post("/compliance/purge?dry_run=true", headers=h).json()["dry_run"] is True

@@ -110,7 +110,8 @@ def main() -> int:
         print("[3] 合规自检 /compliance/check")
         chk = requests.get(base_a + "/compliance/check", headers=ha, timeout=10).json()
         assert chk["ok"] is True, chk["items"]
-        print(f"    {chk['summary']['passed']}/{chk['summary']['total']} 项通过："
+        assert chk["summary"] == {"passed": 9, "failed": 0, "skipped": 0, "total": 9}
+        print(f"    {chk['summary']['passed']}/{chk['summary']['total']} 项通过（skipped=0）："
               + ", ".join(x["id"] for x in chk["items"]))
 
         print("[4] PII 入口脱敏 + 落库无明文")
