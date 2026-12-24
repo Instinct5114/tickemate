@@ -44,7 +44,7 @@ exit /b 1
 
 :ready
 echo.
-echo === 当前服务状态 ===
+echo === Current service status ===
 curl -s "%BASE_URL%/health"
 echo.
 echo.
@@ -86,7 +86,7 @@ echo === 等待热重载 ===
 curl -s -m 2 "%BASE_URL%/health" >nul 2>nul
 if not errorlevel 1 (
     curl -s -X POST "%BASE_URL%/kb/reindex" >nul 2>nul
-    echo === 当前服务状态 ===
+    echo === Current service status ===
     curl -s "%BASE_URL%/health"
     echo.
     echo [OK] 已同步到本地工作目录，容器自动热重载完成
