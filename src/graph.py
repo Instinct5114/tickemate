@@ -251,6 +251,7 @@ def run_ticket(
     thread_id: str | None = None,
     history: list[dict] | None = None,
     customer_tier: str | None = None,
+    ab_key: str | None = None,
 ) -> TicketOut:
     """处理一条工单，返回统一出参。
 
@@ -266,6 +267,16 @@ def run_ticket(
     # 0) PII 脱敏：手机号/身份证/银行卡/邮箱不进模型、不落 trace。
     #    在入口统一做，保证后续所有节点看到的都是脱敏文本。
     content = mask_pii(content)
+
+    # 0.5) 灰度/A-B 分流（第⑧项）：按 ab_key（默认 ticket_id）稳定分桶。
+    #      刻意不默认用 customer_id：它本身会触发第⑥项"涉及客户数据→standard"，
+    #      若拿它当分流键，实验档位覆盖将永远无法生效；需要按客户稳定时显式传 ab_key。
+    from . import experiment as exp_mod
+    assignment = exp_mod.assign(ab_key or ticket_id)
+    if assignment:
+        metric_inc("tickemate_experiment_assign_total", {
+            "experiment": assignment["experiment"], "variant": assignment["variant"],
+        })
 
     # 1) 取历史：显式传入优先，否则从 checkpointer 恢复
     prior = history
@@ -309,6 +320,9 @@ def run_ticket(
         "history_query": history_query,
         "customer_tier": customer_tier or "",
         "cost_usage": [],
+        "routing_mode_override": (assignment or {}).get("tier_mode", ""),
+        "experiment_name": (assignment or {}).get("experiment", ""),
+        "variant": (assignment or {}).get("variant", ""),
     }
     result = graph.invoke(init_state, config=config)
 
@@ -356,10 +370,13 @@ def run_ticket(
             handoff_reason_code=(result.get("handoff") or {}).get("reason_code", ""),
             model=settings.model if settings.use_llm else "offline",
             git_sha=os.getenv("GIT_SHA", "dev"),
-            prompt_version=os.getenv("PROMPT_VERSION", ""),
+            prompt_version=(assignment or {}).get("prompt_version", "")
+                           or os.getenv("PROMPT_VERSION", ""),
             cost_tier=cost_tier,
             cost_tokens=cost_report["total_tokens"],
             cost_cny=cost_report["estimated_cost_cny"],
+            experiment_name=(assignment or {}).get("experiment", ""),
+            variant=(assignment or {}).get("variant", ""),
         )
         save_cost_events(decision_id, ticket_id, cost_tier, cost_reasons, usage)
     except Exception:  # noqa: BLE001 - 埋点失败绝不影响工单返回
@@ -408,6 +425,7 @@ def run_ticket(
         trace=result.get("trace", []),
         decision_id=decision_id,
         cost=cost_report,
+        experiment=assignment or {},
     )
 
 

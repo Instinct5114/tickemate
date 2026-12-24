@@ -45,6 +45,9 @@ class TicketIn(BaseModel):
     customer_tier: Optional[str] = Field(
         None, description="客户等级（vip/standard），影响成本分级路由档位"
     )
+    ab_key: Optional[str] = Field(
+        None, description="灰度/A-B 稳定分桶键；缺省用 ticket_id，需按客户稳定时传 customer_id"
+    )
 
 
 class ClassifyResult(BaseModel):
@@ -120,6 +123,23 @@ class TicketOut(BaseModel):
         default_factory=dict,
         description="成本分级路由与 token/费用归因：tier/reasons/calls/total_tokens/estimated_cost_cny",
     )
+    experiment: dict = Field(
+        default_factory=dict,
+        description="灰度/A-B 分流归因：experiment/variant/tier_mode/traffic_pct，未命中为空",
+    )
+
+
+class ExperimentIn(BaseModel):
+    """创建灰度/A-B 实验的入参（第⑧项）。"""
+    name: str = Field(..., description="实验名，字母/数字/下划线/连字符")
+    variants: list[dict] = Field(
+        ..., description="变体列表，至少 2 个，weight 之和须为 100；"
+                         "每项含 name/weight/tier_mode/prompt_version"
+    )
+    baseline_variant: str = Field("control", description="对照变体名")
+    primary_metric: str = Field("adopted_rate", description="主指标")
+    guardrails: dict = Field(default_factory=dict, description="护栏阈值（可覆盖默认值）")
+    traffic_pct: int = Field(0, ge=0, le=100, description="初始灰度流量比例")
 
 
 class HealthOut(BaseModel):
@@ -152,3 +172,5 @@ class HealthOut(BaseModel):
     cost_routing: dict = Field(default_factory=dict,
                                description="成本分级路由实况：enabled/mode/cheap_model/"
                                "standard_model/tiers；两个模型名相同表示未启用独立小模型")
+    experiment: dict = Field(default_factory=dict,
+                             description="灰度/A-B 实况：active/name/traffic_pct/variants")

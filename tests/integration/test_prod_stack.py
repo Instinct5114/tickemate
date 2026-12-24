@@ -234,3 +234,41 @@ def test_compliance_audit_chain_in_real_postgres(monkeypatch):
     assert by_id["audit_chain_intact"]["ok"] is True
     assert by_id["prod_backends_real"]["status"] == "pass"
     assert by_id["prod_backends_real"]["ok"] is True
+
+
+def test_experiment_gray_rollback_in_real_postgres():
+    """第⑧项：真实 PG 下稳定分桶、决策归因、护栏自动回滚与审计链完整。"""
+    from src import audit, experiment as E
+    from src.db import get_conn, save_decision
+
+    name = "ab-integration-prod"
+    with get_conn() as conn:
+        conn.execute("DELETE FROM experiments WHERE name=?", (name,))
+    try:
+        E.create_experiment(name, [
+            {"name": "control", "weight": 50, "tier_mode": "balanced"},
+            {"name": "treatment", "weight": 50, "tier_mode": "aggressive"},
+        ], primary_metric="need_human_rate",
+            guardrails={"min_samples": 10, "max_need_human_rate": 0.2},
+            actor="key:integration")
+        E.start_experiment(name, traffic_pct=100, actor="key:integration")
+        assert E.active_info()["name"] == name
+        a1 = E.assign(TID + "-C1")
+        assert a1 and a1["experiment"] == name
+        assert E.assign(TID + "-C1")["variant"] == a1["variant"]
+
+        for v, n, handoff in (("control", 5, 0), ("treatment", 5, 5)):
+            for i in range(n):
+                save_decision(ticket_id=f"{TID}-{v}-{i}", query="退款多久到账",
+                              confidence=0.9, need_human=bool(i < handoff),
+                              cost_cny=0.001, experiment_name=name, variant=v)
+        rep = E.experiment_report(name)
+        assert rep["total_samples"] == 10 and rep["sufficient_samples"] is True
+        chk = E.guardrail_check(name, auto_rollback=True)
+        assert chk["rolled_back"] is True and chk["breaches"]
+        assert E.get_experiment(name)["status"] == "rolled_back"
+        assert E.assign(TID + "-C1") is None
+        assert audit.verify_chain()["ok"] is True
+    finally:
+        with get_conn() as conn:
+            conn.execute("DELETE FROM experiments WHERE name=?", (name,))

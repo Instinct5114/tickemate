@@ -84,17 +84,28 @@ def _customer_tier(state: dict) -> str:
     return ""
 
 
+# 实验变体允许覆盖的模式；刻意排除 always_rule，避免实验绕过高风险升级
+EXPERIMENT_MODES = ("balanced", "aggressive", "always_standard")
+
+
 def resolve_route(state: dict, phase: str = "draft") -> dict[str, Any]:
     """按当前状态计算成本档位。
 
     phase=classify 时只有入口信息（客户等级、风险词、订单/历史），
     其余阶段叠加检索命中、置信度、审核打回等图内结果。
+    第⑧项：实验变体可通过 routing_mode_override 覆盖路由模式，
+    但高风险信号仍强制 standard（always_rule 不允许作为实验覆盖）。
     """
     mode = routing_mode()
+    override = str(state.get("routing_mode_override") or "").strip().lower()
+    if override in EXPERIMENT_MODES:
+        mode = override
+    mode_reason = (f"实验路由模式({override})" if override in EXPERIMENT_MODES
+                   and override != routing_mode() else f"路由模式 {routing_mode()}")
     if not routing_enabled() or mode == "always_standard":
-        return {"tier": "standard", "reasons": [f"路由模式 {mode}"], "phase": phase}
+        return {"tier": "standard", "reasons": [mode_reason], "phase": phase}
     if mode == "always_rule":
-        return {"tier": "rule", "reasons": ["路由模式 always_rule"], "phase": phase}
+        return {"tier": "rule", "reasons": [mode_reason], "phase": phase}
 
     text = str(state.get("raw_text") or "")
     reasons: list[str] = []
@@ -141,6 +152,9 @@ def resolve_route(state: dict, phase: str = "draft") -> dict[str, Any]:
             tier = "cheap"
             reasons.append("需自然语言润色")
 
+    # 实验覆盖只作为展示依据附在最前，不参与上方"有风险理由→standard"的判定
+    if override in EXPERIMENT_MODES and override != routing_mode():
+        reasons = [mode_reason] + reasons
     return {"tier": tier, "reasons": reasons, "phase": phase}
 
 

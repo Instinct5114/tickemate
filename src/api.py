@@ -23,6 +23,7 @@ from .cache import DRAFT_CACHE
 from .compliance import compliance_check, delete_subject, purge_expired
 from .config import settings
 from .cost_router import route_info
+from . import experiment as exp_mod
 from .db import (add_hard_case, cost_stats, feedback_stats, feedback_stats_by_version,
                  get_cost_events, get_decision, hard_case_stats, init_db, list_hard_cases,
                  mark_adopted, resolve_hard_case, save_feedback,
@@ -32,11 +33,11 @@ from .human_loop import (REASON_POLICY, add_note, claim, get_queue_item,
                          list_queue, queue_stats, resolve, return_to_ai)
 from .kb_registry import (archive, audit_log, delete_entry, detect_conflicts,
                           list_entries, publish, upsert_entry)
-from .logging_conf import fallback_counts, read_trace, setup_logging
+from .logging_conf import fallback_counts, log, read_trace, setup_logging
 from .metrics import inc as metric_inc, render as render_metrics
 from .pii import mask_pii
 from .rag import get_kb, load_kb_chunks_managed, rebuild_index
-from .schema import HealthOut, TicketIn, TicketOut
+from .schema import ExperimentIn, HealthOut, TicketIn, TicketOut
 from .security import (auth_info, client_ip_hash, guard, limiter_info,
                        validate_auth_config)
 from .storage import storage_info
@@ -93,6 +94,8 @@ def _audit_target(request: Request) -> str:
     if parts[0] == "hard-cases" and len(parts) >= 3 and parts[2] == "resolve":
         return parts[1]
     if parts[0] == "feedback" and len(parts) >= 3 and parts[2] == "adopt":
+        return parts[1]
+    if parts[0] == "experiments" and len(parts) >= 2:
         return parts[1]
     return ""
 
@@ -217,6 +220,7 @@ def health() -> HealthOut:
         storage=storage_info(),
         rate_limit=limiter_info(),
         cost_routing=route_info(),
+        experiment=exp_mod.active_info(),
     )
 
 
@@ -233,12 +237,22 @@ def process_ticket(payload: TicketIn, request: Request, _=Depends(guard)) -> Tic
             # 只有客户端确实传了历史才覆盖；否则让 run_ticket 从 checkpointer 恢复
             history=[h.model_dump() for h in payload.history] or None,
             customer_tier=payload.customer_tier,
+            ab_key=payload.ab_key,
         )
         audit_record(getattr(request.state, "actor", "anonymous"), "ticket.process",
                      target=payload.ticket_id, method="POST", path="/tickets/process",
                      status=200, detail={"category": out.category,
                                          "assigned_expert": out.assigned_expert,
-                                         "need_human": out.need_human})
+                                         "need_human": out.need_human,
+                                         "experiment": out.experiment.get("experiment", ""),
+                                         "variant": out.experiment.get("variant", "")})
+        # 第⑧项：有灰度实验在跑时实时核对护栏，越界自动回滚（检查失败不影响工单）
+        act = exp_mod.active_info()
+        if act["active"]:
+            try:
+                exp_mod.guardrail_check(act["name"])
+            except Exception as e:  # noqa: BLE001
+                log("warning", "实验护栏检查失败", experiment=act["name"], error=str(e))
         return out
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=f"处理失败：{e}") from e
@@ -584,3 +598,104 @@ def compliance_delete_subject_api(ticket_id: str, actor: str = "system") -> dict
         return delete_subject(ticket_id, actor=actor)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+# ------------------------------------------------------------------ 灰度 / A-B（第⑧项）
+
+def _actor(request: Request) -> str:
+    return getattr(request.state, "actor", "system") or "system"
+
+
+@app.get("/experiments")
+def experiments_list() -> dict:
+    """实验清单与当前灰度实况。"""
+    return {"experiments": exp_mod.list_experiments(),
+            "active": exp_mod.active_info()}
+
+
+@app.post("/experiments")
+def experiments_create(payload: ExperimentIn, request: Request) -> dict:
+    """创建 draft 实验；校验变体权重、指标与护栏。"""
+    try:
+        return exp_mod.create_experiment(
+            name=payload.name, variants=payload.variants,
+            baseline_variant=payload.baseline_variant,
+            primary_metric=payload.primary_metric,
+            guardrails=payload.guardrails, traffic_pct=payload.traffic_pct,
+            actor=_actor(request),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@app.get("/experiments/{name}")
+def experiments_detail(name: str) -> dict:
+    """实验配置 + 实时 A/B 指标报告。"""
+    exp = exp_mod.get_experiment(name)
+    if not exp:
+        raise HTTPException(status_code=404, detail=f"实验 {name} 不存在")
+    return {"experiment": exp, "report": exp_mod.experiment_report(name)}
+
+
+@app.get("/experiments/{name}/report")
+def experiments_report(name: str) -> dict:
+    """A/B 指标、相对 lift 与显著性（样本不足时不下结论）。"""
+    try:
+        return exp_mod.experiment_report(name)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+
+
+@app.post("/experiments/{name}/start")
+def experiments_start(name: str, request: Request, traffic_pct: int = 10) -> dict:
+    """启动灰度，默认 10% 流量起步。"""
+    try:
+        return exp_mod.start_experiment(name, traffic_pct=traffic_pct,
+                                        actor=_actor(request))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@app.post("/experiments/{name}/traffic")
+def experiments_traffic(name: str, traffic_pct: int, request: Request) -> dict:
+    """渐进调整灰度比例 0..100；已入灰度 bucket 的变体不变。"""
+    try:
+        return exp_mod.set_traffic(name, traffic_pct, actor=_actor(request))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@app.post("/experiments/{name}/pause")
+def experiments_pause(name: str, request: Request, reason: str = "") -> dict:
+    """暂停实验，流量立即归零。"""
+    try:
+        return exp_mod.pause_experiment(name, actor=_actor(request), reason=reason)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@app.post("/experiments/{name}/rollback")
+def experiments_rollback(name: str, request: Request, reason: str = "人工回滚") -> dict:
+    """一键回滚：流量归零、状态 rolled_back、原因入审计。"""
+    try:
+        return exp_mod.rollback_experiment(name, reason=reason, actor=_actor(request))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@app.post("/experiments/{name}/complete")
+def experiments_complete(name: str, request: Request) -> dict:
+    """胜出归档，结束实验分流。"""
+    try:
+        return exp_mod.complete_experiment(name, actor=_actor(request))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@app.post("/experiments/{name}/guardrail-check")
+def experiments_guardrail_check(name: str, auto_rollback: bool = True) -> dict:
+    """手动/定时触发护栏核对；越界时按 auto_rollback 自动回滚。"""
+    try:
+        return exp_mod.guardrail_check(name, auto_rollback=auto_rollback)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e

@@ -40,7 +40,7 @@ _PRAGMA = re.compile(r"^\s*PRAGMA\b", re.IGNORECASE)
 # 只有带 BIGSERIAL id 的表才能 RETURNING id；tickets/customers/orders 主键是业务 ID
 _ID_TABLES = frozenset({
     "feedback", "decisions", "hard_cases", "kb_entries", "kb_audit",
-    "human_queue", "human_events", "audit_events",
+    "human_queue", "human_events", "audit_events", "experiments",
 })
 
 
@@ -122,11 +122,14 @@ CREATE TABLE IF NOT EXISTS decisions (
     need_human   INTEGER DEFAULT 0, handoff_reason TEXT, handoff_reason_code TEXT,
     model TEXT, git_sha TEXT, prompt_version TEXT,
     cost_tier TEXT, cost_tokens INTEGER DEFAULT 0, cost_cny REAL DEFAULT 0,
+    experiment_name TEXT, variant TEXT,
     created_at   TIMESTAMPTZ DEFAULT NOW()
 );
 ALTER TABLE decisions ADD COLUMN IF NOT EXISTS cost_tier TEXT;
 ALTER TABLE decisions ADD COLUMN IF NOT EXISTS cost_tokens INTEGER DEFAULT 0;
 ALTER TABLE decisions ADD COLUMN IF NOT EXISTS cost_cny REAL DEFAULT 0;
+ALTER TABLE decisions ADD COLUMN IF NOT EXISTS experiment_name TEXT;
+ALTER TABLE decisions ADD COLUMN IF NOT EXISTS variant TEXT;
 CREATE INDEX IF NOT EXISTS idx_decisions_query ON decisions(query);
 CREATE INDEX IF NOT EXISTS idx_decisions_sha ON decisions(git_sha);
 CREATE INDEX IF NOT EXISTS idx_decisions_time ON decisions(created_at);
@@ -196,6 +199,17 @@ CREATE TABLE IF NOT EXISTS audit_events (
 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_events(ts);
 CREATE INDEX IF NOT EXISTS idx_audit_actor ON audit_events(actor);
 CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_events(action);
+
+CREATE TABLE IF NOT EXISTS experiments (
+    id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL DEFAULT 'draft', traffic_pct INTEGER NOT NULL DEFAULT 0,
+    variants TEXT NOT NULL DEFAULT '[]', primary_metric TEXT NOT NULL DEFAULT 'adopted_rate',
+    guardrails TEXT NOT NULL DEFAULT '{}', baseline_variant TEXT NOT NULL DEFAULT 'control',
+    rollback_reason TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ DEFAULT NOW(),
+    rolled_back_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_experiments_status ON experiments(status);
 """
 
 
@@ -403,7 +417,7 @@ def init_postgres_db(reset: bool = False) -> None:
         if reset:
             for t in ("cost_events", "human_events", "human_queue", "hard_cases",
                       "decisions", "feedback", "tickets", "customers", "orders",
-                      "kb_audit", "kb_entries"):
+                      "kb_audit", "kb_entries", "experiments"):
                 cur.execute(f"DROP TABLE IF EXISTS {t}")
         cur.executescript(POSTGRES_SCHEMA)
 

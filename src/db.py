@@ -76,6 +76,8 @@ CREATE TABLE IF NOT EXISTS decisions (
     cost_tier     TEXT,               -- 成本路由档位（第⑥项：rule/cheap/standard）
     cost_tokens   INTEGER DEFAULT 0,  -- 本次 LLM 总 token
     cost_cny      REAL DEFAULT 0,     -- 按单价表估算的费用（元）
+    experiment_name TEXT,             -- 灰度/A-B 实验名（第⑧项）
+    variant       TEXT,               -- 分流命中的变体名（control/treatment/...）
     created_at    TEXT DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_decisions_query ON decisions(query);
@@ -135,6 +137,23 @@ CREATE TABLE IF NOT EXISTS audit_events (
 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_events(ts);
 CREATE INDEX IF NOT EXISTS idx_audit_actor ON audit_events(actor);
 CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_events(action);
+
+-- 灰度发布与 A/B 实验（第⑧项）：配置、流量比例、护栏与回滚原因
+CREATE TABLE IF NOT EXISTS experiments (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    name            TEXT NOT NULL UNIQUE,
+    status          TEXT NOT NULL DEFAULT 'draft',
+    traffic_pct     INTEGER NOT NULL DEFAULT 0,
+    variants        TEXT NOT NULL DEFAULT '[]',
+    primary_metric  TEXT NOT NULL DEFAULT 'adopted_rate',
+    guardrails      TEXT NOT NULL DEFAULT '{}',
+    baseline_variant TEXT NOT NULL DEFAULT 'control',
+    rollback_reason TEXT NOT NULL DEFAULT '',
+    created_at      TEXT DEFAULT CURRENT_TIMESTAMP,
+    updated_at      TEXT DEFAULT CURRENT_TIMESTAMP,
+    rolled_back_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_experiments_status ON experiments(status);
 """
 
 SEED_CUSTOMERS = [
@@ -320,7 +339,8 @@ def init_db(reset: bool = False) -> None:
         cur = conn.cursor()
         if reset:
             for t in ("audit_events", "cost_events", "human_events", "human_queue",
-                      "hard_cases", "decisions", "feedback", "tickets", "customers", "orders"):
+                      "hard_cases", "decisions", "feedback", "tickets", "customers", "orders",
+                      "experiments"):
                 cur.execute(f"DROP TABLE IF EXISTS {t}")
         cur.executescript(SCHEMA)
         # 知识库注册表建表（第②项）。放在这里而非单独入口，保证任何
@@ -338,6 +358,8 @@ def init_db(reset: bool = False) -> None:
             ("cost_tier", "ALTER TABLE decisions ADD COLUMN cost_tier TEXT"),
             ("cost_tokens", "ALTER TABLE decisions ADD COLUMN cost_tokens INTEGER DEFAULT 0"),
             ("cost_cny", "ALTER TABLE decisions ADD COLUMN cost_cny REAL DEFAULT 0"),
+            ("experiment_name", "ALTER TABLE decisions ADD COLUMN experiment_name TEXT"),
+            ("variant", "ALTER TABLE decisions ADD COLUMN variant TEXT"),
         ):
             if col not in dec_cols:
                 cur.execute(ddl)
@@ -499,6 +521,8 @@ def save_decision(
     cost_tier: str = "",
     cost_tokens: int = 0,
     cost_cny: float = 0.0,
+    experiment_name: str = "",
+    variant: str = "",
 ) -> int:
     """落一条决策快照。失败绝不影响主流程——这是可观测性，不是业务。"""
     try:
@@ -507,12 +531,13 @@ def save_decision(
                 "INSERT INTO decisions(ticket_id, query, category, confidence,"
                 " assigned_expert, kb_sources, draft_reply, need_human, handoff_reason,"
                 " handoff_reason_code, model, git_sha, prompt_version,"
-                " cost_tier, cost_tokens, cost_cny)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " cost_tier, cost_tokens, cost_cny, experiment_name, variant)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (ticket_id, query, category, confidence, assigned_expert,
                  _json.dumps(kb_sources or [], ensure_ascii=False), draft_reply,
                  int(need_human), handoff_reason, handoff_reason_code,
-                 model, git_sha, prompt_version, cost_tier, cost_tokens, cost_cny),
+                 model, git_sha, prompt_version, cost_tier, cost_tokens, cost_cny,
+                 experiment_name, variant),
             )
             return int(cur.lastrowid or 0)
     except Exception:  # noqa: BLE001 - 快照写入失败不该让工单处理失败

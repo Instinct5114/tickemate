@@ -44,3 +44,8 @@ class TicketState(TypedDict, total=False):
     cost_tier: str                   # 本单最终成本档位 rule/cheap/standard
     cost_reasons: list[str]          # 落到此档的确定性依据
     cost_usage: list[dict]           # 各阶段真实 LLM 调用的 token/费用明细
+
+    # ---- 灰度/A-B 实验字段（第⑧项）
+    routing_mode_override: str       # 实验分配的路由模式覆盖，空表示沿用全局配置
+    experiment_name: str             # 命中的实验名
+    variant: str                     # 命中的变体名

@@ -371,6 +371,37 @@ python scripts\verify_compliance.py
 
 > 从旧版 `.env`（`AUTH_ENABLED=0`）迁移：在 `.env` 设 `AUTH_ENABLED=1` 与随机 `API_KEYS`、`CORS_ALLOW_ORIGINS`，再跑 `scripts\dev_sync.bat start` 重建容器读取新环境；演示页 `web/demo.html` 和 Streamlit `ui/app.py` 都已提供 API Key 输入框。如果忘了配 key，服务会明确拒绝启动而不是悄悄放行。
 
+### 灰度发布与 A/B 实验（第⑧项）
+
+稳定分桶、渐进放量、指标归因、护栏自动回滚与一键回滚：
+
+| 能力 | 实现 |
+|---|---|
+| 稳定分桶 | `sha256(实验名 + ":" + ab_key)` 取模 100；`ab_key` 缺省用 `ticket_id`，需按客户稳定时显式传 `customer_id`；跨进程/重启/实例一致 |
+| 渐进放量 | `traffic_pct` 0→10→50→100 控制进入实验的 bucket 区间，变体用独立 salt 分桶，放量时已入灰度 bucket **不翻转** |
+| 真实分流 | 变体的 `tier_mode`（`balanced`/`aggressive`/`always_standard`）覆盖成本路由模式；高风险/客户/订单信号仍强制 `standard`，`always_rule` 不允许作实验覆盖 |
+| A/B 归因 | 决策快照新增 `experiment_name`/`variant`，关联 `feedback` 统计采纳率、改写率、转人工率、平均成本、置信度；双比例 z 检验给 p 值，样本不足明确不下结论 |
+| 护栏自动回滚 | 达到 `min_samples` 后，转人工率/成本/改写率越界或主指标改善低于 `min_lift` 即自动 `rolled_back`、流量归零并写审计；`/tickets/process` 实时触发 |
+| 一键回滚 | `POST /experiments/{name}/rollback`，保留配置与指标供复盘，审计哈希链完整；同一时刻只允许一个 `running` 实验 |
+
+```bat
+:: 创建实验（权重和须为 100，至少 2 个变体）
+curl -s -X POST -H "X-API-Key: change-me-in-prod" http://127.0.0.1:8000/experiments ^
+  -H "Content-Type: application/json" ^
+  -d "{\"name\":\"ab-tier\",\"variants\":[{\"name\":\"control\",\"weight\":50,\"tier_mode\":\"balanced\"},{\"name\":\"treatment\",\"weight\":50,\"tier_mode\":\"aggressive\"}],\"primary_metric\":\"need_human_rate\",\"guardrails\":{\"min_samples\":20,\"max_need_human_rate\":0.35}}"
+
+:: 10% 灰度起步 → 放量 → 看报告 → 一键回滚
+curl -s -X POST -H "X-API-Key: change-me-in-prod" "http://127.0.0.1:8000/experiments/ab-tier/start?traffic_pct=10"
+curl -s -X POST -H "X-API-Key: change-me-in-prod" "http://127.0.0.1:8000/experiments/ab-tier/traffic?traffic_pct=100"
+curl -s -H "X-API-Key: change-me-in-prod" "http://127.0.0.1:8000/experiments/ab-tier/report"
+curl -s -X POST -H "X-API-Key: change-me-in-prod" "http://127.0.0.1:8000/experiments/ab-tier/rollback?reason=人工回滚"
+
+:: 一键双实例真实 PG/Redis 联调（需 deps 已装齐驱动）
+python scripts\verify_experiment.py
+```
+
+`/health` 的 `experiment` 字段披露当前灰度实况；演示页命中灰度时显示「灰度：实验名 / 变体」徽标。
+
 ---
 
 ## 可观测性

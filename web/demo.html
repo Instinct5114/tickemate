@@ -161,6 +161,7 @@
           <div class="headline">
             <span class="badge green" id="cat">分类</span>
             <span class="badge blue" id="expert">专家</span>
+            <span class="badge" id="exp" style="display:none;background:#eef2ff;color:#4338ca">灰度</span>
             <span class="conf">置信度 <b id="conf">—</b></span>
             <span class="badge amber" id="route" style="display:none">转人工</span>
           </div>
@@ -387,6 +388,9 @@ function render(d){
   $('cat').textContent = '分类：' + (d.category||'—');
   $('expert').textContent = '派单：' + (d.expert_name||'—');
   $('conf').textContent = d.confidence!=null ? (d.confidence*100).toFixed(0)+'%' : '—';
+  const exp = d.experiment||{};
+  $('exp').style.display = exp.variant ? 'inline-flex' : 'none';
+  if(exp.variant) $('exp').textContent = '灰度：' + (exp.experiment||'') + ' / ' + exp.variant;
   // ---- 多 Agent 协作链路：分诊 → 专家子图 → 审核（可能多轮打回重写）
   const rounds = (d.review_history||[]);
   const steps = [
