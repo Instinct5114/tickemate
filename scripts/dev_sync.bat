@@ -48,10 +48,10 @@ echo === 当前服务状态 ===
 curl -s "%BASE_URL%/health"
 echo.
 echo.
-echo [OK] 同步已生效：修改本地 src\ / ui\ / data\kb\ 下的文件，Docker 会自动热重载
-echo      改知识库 md 后执行一次：scripts\dev_sync.bat reindex
-echo      同步/升级用 Git：scripts\dev_sync.bat update（不解压、不重建容器）
-echo      本地改动提交后执行 scripts\dev_sync.bat update 同步
+echo [OK] Dev sync is active: local src/ ui/ data/kb/ hot-reload into Docker.
+echo      After editing KB md files, run: scripts\dev_sync.bat reindex
+echo      To sync/upgrade from Git, run: scripts\dev_sync.bat update
+echo      After committing local changes, run: scripts\dev_sync.bat update
 exit /b 0
 
 :update
