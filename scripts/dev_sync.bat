@@ -13,8 +13,9 @@ if /i "%ACTION%"=="update"  goto :update
 if /i "%ACTION%"=="reindex" goto :reindex
 if /i "%ACTION%"=="status"  goto :status
 if /i "%ACTION%"=="stop"    goto :stop
+if /i "%ACTION%"=="deps"    goto :deps
 echo 未知参数: %ACTION%
-echo 用法: scripts\dev_sync.bat [start^|update^|reindex^|status^|stop]
+echo 用法: scripts\dev_sync.bat [start^|update^|reindex^|status^|stop^|deps]
 exit /b 1
 
 :start
@@ -113,6 +114,13 @@ exit /b 0
 echo === 停止开发同步容器 ===
 docker compose %COMPOSE% down
 exit /b 0
+
+:deps
+echo === Install host Python drivers for real PostgreSQL + Redis ===
+python -m pip install -r requirements-dev.txt
+if errorlevel 1 exit /b 1
+python scripts\check_prod_deps.py
+exit /b %errorlevel%
 
 :fix_eol
 REM Windows git 默认可能把 .sh 检出为 CRLF，导致容器 shebang 报 bash\r 并 127 重启。

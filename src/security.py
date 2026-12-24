@@ -88,9 +88,11 @@ return 'ok'
 class RedisSlidingLimiter:
     """Redis ZSET 滑动窗口限流：多个 uvicorn 实例共享同一配额。"""
 
-    def __init__(self, url: str, qpm: int, per_day: int, timeout: float = 1.0):
+    def __init__(self, url: str, qpm: int, per_day: int, timeout: float = 1.0,
+                 strict: bool = False):
         self.qpm = max(qpm, 1)
         self.per_day = max(per_day, 1)
+        self.strict = strict
         self.backend = "redis"
         self.degraded_reason = ""
         self._prefix = "tickemate:ratelimit:"
@@ -100,10 +102,15 @@ class RedisSlidingLimiter:
             self._redis = redis.Redis.from_url(url, socket_timeout=timeout,
                                                decode_responses=True)
             self._redis.ping()
-        except Exception as e:  # noqa: BLE001 - 限流不可用药退内存，不能阻断服务
+        except Exception as e:  # noqa: BLE001 - auto 下降级，strict 下启动即失败
             self._redis = None
             self.degraded_reason = f"Redis 不可用，限流降级进程内计数：{type(e).__name__}"
             log("warning", self.degraded_reason)
+            if strict:
+                raise RuntimeError(
+                    "RATE_LIMIT_BACKEND=redis 明确要求真实 Redis，拒绝退回内存限流；"
+                    f"连接失败：{self.degraded_reason}"
+                ) from e
         self._fallback = SlidingWindowLimiter(self.qpm, self.per_day)
 
     @property
@@ -128,6 +135,11 @@ class RedisSlidingLimiter:
             self._redis = None
             self.degraded_reason = f"Redis 限流失败，降级进程内计数：{type(e).__name__}"
             log("warning", self.degraded_reason)
+            if self.strict:
+                raise RuntimeError(
+                    "RATE_LIMIT_BACKEND=redis 明确要求真实 Redis，拒绝运行时退回内存限流；"
+                    f"{self.degraded_reason}"
+                ) from e
             return self._fallback.check(key)
 
     def reset(self, key: str | None = None) -> None:
@@ -144,12 +156,20 @@ class RedisSlidingLimiter:
 
 
 def build_limiter() -> SlidingWindowLimiter | RedisSlidingLimiter:
-    """按配置选择限流后端；auto 下 Redis 可用即跨实例共享。"""
+    """按配置选择限流后端；auto 下 Redis 可用即跨实例共享，显式 redis 绝不退回内存。"""
     req = (settings.rate_limit_backend or "auto").lower()
-    if settings.redis_url and req in ("auto", "redis"):
+    if req == "redis":
+        if not settings.redis_url:
+            raise RuntimeError(
+                "RATE_LIMIT_BACKEND=redis 明确要求真实 Redis，拒绝退回内存限流；REDIS_URL 未配置"
+            )
+        return RedisSlidingLimiter(settings.redis_url, settings.rate_limit_qpm,
+                                   settings.rate_limit_day, settings.redis_timeout,
+                                   strict=True)
+    if settings.redis_url and req == "auto":
         lim = RedisSlidingLimiter(settings.redis_url, settings.rate_limit_qpm,
                                   settings.rate_limit_day, settings.redis_timeout)
-        if lim.redis_available or req == "redis":
+        if lim.redis_available:
             return lim
     return SlidingWindowLimiter(settings.rate_limit_qpm, settings.rate_limit_day)
 

@@ -159,8 +159,10 @@ def test_storage_info_defaults_and_degradation(monkeypatch):
     monkeypatch.setattr(config.settings, "db_backend", "postgres")
     monkeypatch.setattr(config.settings, "database_url", "postgresql://localhost/test")
     monkeypatch.setattr("src.storage._pg_driver", lambda: None)
-    assert resolve_backend() == "sqlite"
-    assert "降级" in storage_info()["degraded_reason"]
+    with pytest.raises(RuntimeError, match="拒绝退回 SQLite"):
+        resolve_backend()
+    with pytest.raises(RuntimeError, match="psycopg"):
+        storage_info()
 
     monkeypatch.setattr("src.storage._pg_driver", lambda: object())
     assert resolve_backend() == "postgres"
@@ -287,6 +289,39 @@ def test_build_draft_cache_respects_config(monkeypatch):
     _patch_redis(monkeypatch, _FakeRedis())
     monkeypatch.setattr(config.settings, "redis_url", "redis://localhost:6379/0")
     assert isinstance(build_draft_cache(), RedisDraftCache)
+
+
+def test_explicit_redis_backend_never_falls_back(monkeypatch):
+    """第⑤项：显式要求 redis 时，缺 URL 或连接失败必须硬失败，绝不退回内存。"""
+    from src import config
+    from src.cache import build_draft_cache
+    from src.security import build_limiter
+
+    monkeypatch.setattr(config.settings, "cache_backend", "redis")
+    monkeypatch.setattr(config.settings, "rate_limit_backend", "redis")
+    monkeypatch.setattr(config.settings, "redis_url", "")
+    with pytest.raises(RuntimeError, match="拒绝退回"):
+        build_draft_cache()
+    with pytest.raises(RuntimeError, match="REDIS_URL"):
+        build_limiter()
+
+    monkeypatch.setattr(config.settings, "redis_url", "redis://localhost:6379/0")
+    _patch_redis(monkeypatch, _FakeRedis(), fail=True)
+    with pytest.raises(RuntimeError, match="拒绝退回内存缓存"):
+        build_draft_cache()
+    with pytest.raises(RuntimeError, match="拒绝退回内存限流"):
+        build_limiter()
+
+
+def test_explicit_postgres_checkpointer_never_falls_back(monkeypatch):
+    """第⑤项：显式 CHECKPOINTER=postgres 时 PostgresSaver 不可用必须硬失败。"""
+    from src import config
+    from src.graph import _checkpointer
+
+    monkeypatch.setenv("CHECKPOINTER", "postgres")
+    monkeypatch.setattr(config.settings, "database_url", "")
+    with pytest.raises(RuntimeError, match="拒绝退回 SQLite"):
+        _checkpointer()
 
 
 def test_health_exposes_storage_and_cache_backend():

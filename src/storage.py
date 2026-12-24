@@ -343,9 +343,15 @@ def resolve_backend() -> str:
     if req == "postgres":
         if dsn and driver:
             return "postgres"
-        log("warning", "显式要求 PostgreSQL 但缺 psycopg 或 DATABASE_URL，退回 SQLite",
-            dsn_configured=dsn, driver=driver)
-        return "sqlite"
+        missing = []
+        if not dsn:
+            missing.append("DATABASE_URL 未配置")
+        if not driver:
+            missing.append("psycopg 驱动未安装（pip install -r requirements-prod.txt）")
+        raise RuntimeError(
+            "DB_BACKEND=postgres 明确要求真实 PostgreSQL，拒绝退回 SQLite；"
+            + "；".join(missing)
+        )
     return "postgres" if (dsn and driver) else "sqlite"
 
 

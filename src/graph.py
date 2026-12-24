@@ -158,33 +158,41 @@ def _checkpointer():
         return MemorySaver()
 
     from .storage import resolve_backend
-    want_pg = req == "postgres" or (req == "auto" and resolve_backend() == "postgres")
+    explicit_pg = req == "postgres"
+    want_pg = explicit_pg or (req == "auto" and resolve_backend() == "postgres")
     if want_pg:
         if not settings.database_url:
-            reason = "CHECKPOINTER=postgres 但缺 DATABASE_URL，降级 SQLite"
-            log("warning", reason)
-        else:
-            try:
-                from langgraph.checkpoint.postgres import PostgresSaver
+            reason = "CHECKPOINTER=postgres 但缺 DATABASE_URL"
+            _ckpt_state["degraded_reason"] = reason
+            raise RuntimeError(
+                "CHECKPOINTER=postgres 明确要求 PostgresSaver 跨实例多轮记忆，"
+                "拒绝退回 SQLite；DATABASE_URL 未配置"
+            )
+        try:
+            from langgraph.checkpoint.postgres import PostgresSaver
 
-                cm = PostgresSaver.from_conn_string(settings.database_url)
-                saver = cm.__enter__()
-                saver.setup()  # 幂等建 checkpoint 表与迁移
-                _ckpt_state.update(backend="postgres", cm=cm)
+            cm = PostgresSaver.from_conn_string(settings.database_url)
+            saver = cm.__enter__()
+            saver.setup()  # 幂等建 checkpoint 表与迁移
+            _ckpt_state.update(backend="postgres", cm=cm)
 
-                def _close(cm=cm):
-                    try:
-                        cm.__exit__(None, None, None)
-                    except Exception:  # noqa: BLE001
-                        pass
+            def _close(cm=cm):
+                try:
+                    cm.__exit__(None, None, None)
+                except Exception:  # noqa: BLE001
+                    pass
 
-                atexit.register(_close)
-                return saver
-            except Exception as e:  # noqa: BLE001
-                reason = f"PostgresSaver 不可用（{e}），降级 SQLite"
-                log("warning", reason, error=str(e))
-        _ckpt_state["degraded_reason"] = reason
-        # 显式要求 postgres 时不可静默回退到内存，SQLite 仍是持久化兜底
+            atexit.register(_close)
+            return saver
+        except Exception as e:  # noqa: BLE001
+            reason = f"PostgresSaver 不可用（{e}）"
+            _ckpt_state["degraded_reason"] = reason
+            log("warning", reason, error=str(e))
+            if explicit_pg:
+                raise RuntimeError(
+                    "CHECKPOINTER=postgres 明确要求 PostgresSaver 跨实例多轮记忆，"
+                    f"拒绝退回 SQLite；{reason}（pip install -r requirements-prod.txt）"
+                ) from e
 
     try:
         import sqlite3

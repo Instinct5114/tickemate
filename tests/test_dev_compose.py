@@ -194,11 +194,18 @@ def test_bat_ready_hints_are_ascii_only():
     assert all(ln.isascii() for ln in hints), "就绪提示含非 ASCII 字符"
 
 
-def test_integration_fixture_explains_missing_pg_driver():
-    """宿主机缺 psycopg 时集成测试应给出可执行的安装提示，而非一堆 SQL 报错。"""
-    script = (ROOT / "tests" / "integration" / "test_prod_stack.py").read_text(encoding="utf-8")
-    assert "storage_info()" in script
-    assert "pip install -r requirements-prod.txt" in script
+def test_explicit_prod_backends_never_degrade_and_dev_deps_install_drivers():
+    """第⑤项：显式 PG/Redis 拒绝降级，dev 依赖自带驱动并提供一键自检。"""
+    dev = (ROOT / "requirements-dev.txt").read_text(encoding="utf-8")
+    assert "-r requirements-prod.txt" in dev
+    assert (ROOT / "scripts" / "check_prod_deps.py").is_file()
+    for name in ("dev_sync.bat", "dev_sync.sh"):
+        script = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+        assert "deps" in script and "requirements-dev.txt" in script
+        assert "check_prod_deps.py" in script
+    fixture = (ROOT / "tests" / "integration" / "test_prod_stack.py").read_text(encoding="utf-8")
+    assert "pytest.fail(" in fixture
+    assert "pip install -r requirements-dev.txt" in fixture
 
 
 def test_fix_eol_converts_crlf_shell_script(tmp_path):

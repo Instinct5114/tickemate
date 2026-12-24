@@ -243,12 +243,25 @@ class RedisDraftCache(DraftCache):
 
 
 def build_draft_cache() -> DraftCache:
-    """按配置选择缓存后端；auto 下未配/不可用 Redis 就退回纯内存。"""
+    """按配置选择缓存后端；auto 下未配/不可用 Redis 退回纯内存，显式 redis 绝不退回。"""
     req = (settings.cache_backend or "auto").lower()
-    if settings.redis_url and req in ("auto", "redis"):
+    if req == "redis":
+        if not settings.redis_url:
+            raise RuntimeError(
+                "CACHE_BACKEND=redis 明确要求真实 Redis，拒绝退回内存缓存；REDIS_URL 未配置"
+            )
         c = RedisDraftCache(settings.redis_url, settings.redis_timeout,
                             ttl=settings.cache_ttl, maxsize=settings.cache_size)
-        if c.redis_available or req == "redis":
+        if not c.redis_available:
+            raise RuntimeError(
+                "CACHE_BACKEND=redis 明确要求真实 Redis，拒绝退回内存缓存；"
+                f"连接失败：{c.degraded_reason}"
+            )
+        return c
+    if settings.redis_url and req == "auto":
+        c = RedisDraftCache(settings.redis_url, settings.redis_timeout,
+                            ttl=settings.cache_ttl, maxsize=settings.cache_size)
+        if c.redis_available:
             return c
     return DraftCache(ttl=settings.cache_ttl, maxsize=settings.cache_size)
 

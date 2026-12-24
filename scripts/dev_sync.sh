@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 开发同步模式一键脚本（Linux / macOS）
-# 用法：bash scripts/dev_sync.sh [start|update|reindex|status|stop]
+# 用法：bash scripts/dev_sync.sh [start|update|reindex|status|stop|deps]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -80,9 +80,14 @@ case "$ACTION" in
     echo "=== 停止开发同步容器 ==="
     $COMPOSE down
     ;;
+  deps)
+    echo "=== Install host Python drivers for real PostgreSQL + Redis ==="
+    python3 -m pip install -r requirements-dev.txt
+    python3 scripts/check_prod_deps.py
+    ;;
   *)
     echo "未知参数: $ACTION" >&2
-    echo "用法: bash scripts/dev_sync.sh [start|update|reindex|status|stop]" >&2
+    echo "用法: bash scripts/dev_sync.sh [start|update|reindex|status|stop|deps]" >&2
     exit 1
     ;;
 esac

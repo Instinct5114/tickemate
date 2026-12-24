@@ -211,7 +211,7 @@ tickemate/
 
 ## 开发进度
 
-> 全部 10 天计划已完成，并完成两轮企业级加固（v0.7 / v0.8 / v0.9）与 10 项企业级改造（进行中，已完成第①~⑥项）：**210 项单元测试全绿**（装了 `mcp` 时；未装则 207 passed + 1 skipped——`test_mcp.py` 整模块跳过，属预期，装 `pip install -r requirements-full.txt` 即恢复 210），另有 **6 项真实 PG/Redis 集成测试**（`pytest -m integration`，CI 用 service containers 跑）、26 条主评测 + 20 条独立检索评测 + 18 条对抗难例通过。第⑤项提供项目内一键启动真实 PG/Redis/PostgresSaver/Redis 限流与双实例联调脚本；第⑥项提供成本分级路由、token/费用归因与 ROI 基线对比（见下方对应章节）。
+> 全部 10 天计划已完成，并完成两轮企业级加固（v0.7 / v0.8 / v0.9）与 10 项企业级改造（进行中，已完成第①~⑥项）：**214 项单元测试全绿**（装了 `mcp` 时；未装则 211 passed + 1 skipped——`test_mcp.py` 整模块跳过，属预期，装 `pip install -r requirements-full.txt` 即恢复 214），另有 **6 项真实 PG/Redis 集成测试**（`pytest -m integration`，CI 用 service containers 跑）、26 条主评测 + 20 条独立检索评测 + 18 条对抗难例通过。第⑤项提供项目内一键启动真实 PG/Redis/PostgresSaver/Redis 限流与双实例联调脚本；第⑥项提供成本分级路由、token/费用归因与 ROI 基线对比（见下方对应章节）。
 
 | 天 | 任务 | 状态 |
 |---|---|---|
@@ -275,14 +275,19 @@ cache.backend=redis       rate_limit.backend=redis
 
 CI 等价的真实集成测试（也可以在你本机跑，连 compose 起的实例）：
 
-```bash
-export DATABASE_URL=postgresql://tickemate:tickemate@127.0.0.1:5432/tickemate
-export REDIS_URL=redis://127.0.0.1:6379/0
-pip install -r requirements-prod.txt           # 宿主机 Python 必须装 psycopg/redis 驱动
-pytest -q -m integration tests/integration     # 预期 6 passed
+```bat
+scripts\dev_sync.bat deps                      :: 一键装齐宿主机 psycopg/redis 驱动并自检连通性
+:: 或：pip install -r requirements-dev.txt && python scripts\check_prod_deps.py
+set DB_BACKEND=postgres
+set CACHE_BACKEND=redis
+set CHECKPOINTER=postgres
+set RATE_LIMIT_BACKEND=redis
+set DATABASE_URL=postgresql://tickemate:tickemate@127.0.0.1:5432/tickemate
+set REDIS_URL=redis://127.0.0.1:6379/0
+pytest -q -m integration tests\integration     :: 预期 6 passed
 ```
 
-> PG/Redis 服务端由 `docker compose` 提供（映射到宿主机 5432 / 6379），**无需在 Windows 本机安装 PostgreSQL/Redis**。但宿主机直接跑 `pytest` 时，执行测试的 Python 环境必须装 `requirements-prod.txt`（含 `psycopg[binary]`、`redis`），否则会退回 SQLite 并在集成测试里报 `no such table: information_schema.tables`；此时用 `pip install -r requirements-prod.txt -r requirements-dev.txt` 补齐即可（Docker 镜像已自带生产驱动，无需改动）。
+> PG/Redis 服务端由 `docker compose` 提供（映射到宿主机 5432 / 6379），**无需在 Windows 本机安装 PostgreSQL/Redis 服务端**。但宿主机跑 `pytest` 的 Python 环境必须装 `psycopg[binary]` / `psycopg-pool` / `redis` / `langgraph-checkpoint-postgres`，`requirements-dev.txt` 已通过 `-r requirements-prod.txt` 全部带上，一条 `scripts\dev_sync.bat deps` 装齐并实测连通 PG/Redis。**显式指定 `DB_BACKEND=postgres` / `CACHE_BACKEND=redis` / `CHECKPOINTER=postgres` / `RATE_LIMIT_BACKEND=redis` 时，缺驱动或连不上会直接启动失败并报明确原因，绝不退回 SQLite/内存**；集成测试同样以 `pytest.fail` 硬失败，不以 skip 掩盖缺驱动。Docker 镜像已自带生产驱动，无需改动。
 
 双实例联调脚本（自动起两个 uvicorn 实例，共享同一 PG/Redis，验证跨实例限流、PostgresSaver 多轮记忆、Redis 缓存，跑完自动清理）：
 

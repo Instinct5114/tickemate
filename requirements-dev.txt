@@ -1,5 +1,7 @@
-# 开发依赖：测试与静态检查
+# 开发依赖：测试与静态检查；第⑤项要求在宿主机跑真实 PG/Redis 集成测试，
+# 因此必须带上 psycopg[binary]/psycopg-pool/redis/langgraph-checkpoint-postgres 驱动。
 -r requirements.txt
+-r requirements-prod.txt
 pytest>=8.0
 httpx>=0.27
 ruff>=0.6
