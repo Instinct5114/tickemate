@@ -272,3 +272,62 @@ def test_experiment_gray_rollback_in_real_postgres():
     finally:
         with get_conn() as conn:
             conn.execute("DELETE FROM experiments WHERE name=?", (name,))
+
+
+def test_prompt_registry_in_real_postgres():
+    """第⑨项：真实 PG 下版本登记、激活互斥、变体覆盖与按版本归因。"""
+    from src import audit, experiment as E, prompt_registry as P
+    from src.db import get_conn, save_decision
+    from src.graph import run_ticket
+
+    ver, exp_name = "v-int-9", "ab-prompt-int"
+    with get_conn() as conn:
+        conn.execute("DELETE FROM prompt_versions WHERE version=?", (ver,))
+        conn.execute("DELETE FROM prompt_activation_log WHERE version=?", (ver,))
+        conn.execute("DELETE FROM experiments WHERE name=?", (exp_name,))
+        conn.execute("DELETE FROM prompt_versions WHERE name='draft' AND status='active'")
+    try:
+        base = P.get_version("draft", "builtin")
+        assert base and len(base["content_sha256"]) == 64
+        marker = "REAL-PG-PROMPT-V9"
+        row = P.create_version("draft", ver, base["content"] + f"\n【版本标识】{marker}",
+                               "真实 PG 集成验证", actor="key:integration")
+        assert row["status"] == "draft"
+        P.activate("draft", ver, actor="key:integration")
+        assert P.active_versions()["draft"]["version"] == ver
+        assert P.resolve("draft")["source"] == "active"
+        assert marker in P.resolve("draft")["content"]
+        assert P.resolve_all(ver)["resolved"]["draft"]["source"] == "experiment_variant"
+
+        out = run_ticket(TID + "-PROMPT-1", "退货政策是什么")
+        assert out.prompt_version == f"draft:{ver}"
+        assert P.version_report()["total_samples"] >= 1
+        assert P.activation_history("draft")
+
+        # 回滚按激活日志回溯，不依赖可覆盖的时间戳
+        P.rollback_active("draft", actor="key:integration")
+        assert P.active_versions().get("draft", {}).get("version") != ver
+        assert audit.verify_chain()["ok"] is True
+
+        # 第⑧项实验变体的 prompt_version 联动（PG 分流结果跨实例一致）
+        E.create_experiment(exp_name, [
+            {"name": "control", "weight": 50, "prompt_version": ""},
+            {"name": "treatment", "weight": 50, "prompt_version": ver},
+        ], actor="key:integration")
+        E.start_experiment(exp_name, traffic_pct=100, actor="key:integration")
+        seen = set()
+        for i in range(16):
+            seen.add((E.assign(f"{TID}-PV-{i}") or {}).get("variant"))
+        assert {"control", "treatment"} <= seen
+        tagged = E.assign(f"{TID}-PV-0")
+        assert tagged["prompt_version"] in ("", ver)
+        assert P.resolve_all(tagged["prompt_version"])["prompt_version"] in (
+            "builtin", f"draft:{ver}")
+        E.rollback_experiment(exp_name, "集成结束", actor="key:integration")
+    finally:
+        with get_conn() as conn:
+            conn.execute("UPDATE prompt_versions SET status='archived'"
+                         " WHERE name='draft' AND status='active'")
+            conn.execute("DELETE FROM prompt_versions WHERE version=?", (ver,))
+            conn.execute("DELETE FROM prompt_activation_log WHERE version=?", (ver,))
+            conn.execute("DELETE FROM experiments WHERE name=?", (exp_name,))

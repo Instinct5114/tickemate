@@ -49,3 +49,6 @@ class TicketState(TypedDict, total=False):
     routing_mode_override: str       # 实验分配的路由模式覆盖，空表示沿用全局配置
     experiment_name: str             # 命中的实验名
     variant: str                     # 命中的变体名
+
+    # ---- Prompt 版本字段（第⑨项）
+    prompt_versions: dict            # resolve_all 结果：三个模板的生效正文/来源/版本标签

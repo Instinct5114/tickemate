@@ -127,6 +127,17 @@ class TicketOut(BaseModel):
         default_factory=dict,
         description="灰度/A-B 分流归因：experiment/variant/tier_mode/traffic_pct，未命中为空",
     )
+    prompt_version: str = Field(
+        "", description="本轮实际生效的 prompt 版本标签（第⑨项），builtin 表示代码内置基线"
+    )
+
+
+class PromptVersionIn(BaseModel):
+    """登记一版 prompt 正文（第⑨项）。"""
+    name: str = Field(..., description="模板名：classify/draft/selfcheck")
+    version: str = Field(..., description="版本号，如 v1/v2，不能叫 builtin")
+    content: str = Field(..., description="system 模板正文，须含该模板的必要锚点")
+    changelog: str = Field("", description="改了什么、为什么改")
 
 
 class ExperimentIn(BaseModel):
@@ -174,3 +185,5 @@ class HealthOut(BaseModel):
                                "standard_model/tiers；两个模型名相同表示未启用独立小模型")
     experiment: dict = Field(default_factory=dict,
                              description="灰度/A-B 实况：active/name/traffic_pct/variants")
+    prompt_registry: dict = Field(default_factory=dict,
+                                  description="Prompt 版本注册实况：registered/active(含 sha256)/builtin")

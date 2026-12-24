@@ -402,6 +402,35 @@ python scripts\verify_experiment.py
 
 `/health` 的 `experiment` 字段披露当前灰度实况；演示页命中灰度时显示「灰度：实验名 / 变体」徽标。
 
+### Prompt 版本管理（第⑨项）
+
+注册表 + 版本追踪 + 实验归因，把「改 prompt 靠改代码发版」变成可回滚的运营动作：
+
+| 能力 | 实现 |
+|---|---|
+| 版本注册表 | `prompt_versions` 表存 system 正文、`sha256`、`changelog`、创建人、状态（`builtin`/`draft`/`active`/`archived`）；三个内置基线开机自动登记且幂等 |
+| 上线前校验 | 必要锚点齐全、无未声明占位符、花括号可正常 `format`；坏模板直接 400，不会上线后才炸 |
+| 生效与回滚 | 同一模板只有一个 `active`，激活新版自动归档旧版；`prompt_activation_log` 只追加激活序列，`/prompts/rollback` 按真实序列回溯 |
+| 真正切换正文 | 解析优先级「实验变体覆盖 > 全局 active > 内置基线」，节点按解析结果重建 `ChatPromptTemplate`；`builtin_fallback` 绝不硬失败 |
+| 归因与对比 | `decisions.prompt_version` 写真实生效标签（如 `draft:v2`），`/prompts/report` 按版本算采纳率/转人工率/改写率/成本/置信度 |
+| 第⑧项联动 | 实验变体的 `prompt_version` 不再只是标签：命中变体的工单真正用该版本正文，`control`/`treatment` 可跑不同 prompt |
+
+```bat
+:: 基于内置基线创建一版 → 激活 → 看效果 → 回滚
+curl -s -H "X-API-Key: change-me-in-prod" "http://127.0.0.1:8000/prompts/versions/draft/builtin" > builtin.json
+curl -s -X POST -H "X-API-Key: change-me-in-prod" -H "Content-Type: application/json" ^
+  -d "{\"name\":\"draft\",\"version\":\"v2\",\"content\":\"...system 正文...\",\"changelog\":\"缩短长度上限\"}" ^
+  http://127.0.0.1:8000/prompts/versions
+curl -s -X POST -H "X-API-Key: change-me-in-prod" "http://127.0.0.1:8000/prompts/versions/draft/v2/activate"
+curl -s -H "X-API-Key: change-me-in-prod" "http://127.0.0.1:8000/prompts/report"
+curl -s -X POST -H "X-API-Key: change-me-in-prod" "http://127.0.0.1:8000/prompts/rollback?name=draft"
+
+:: 一键双实例真实 PG/Redis 联调
+python scripts\verify_prompt_registry.py
+```
+
+另有 `GET /prompts`（清单+生效实况）、`/prompts/resolve?override_version=v2`（覆盖是否命中，不返回正文）、`/prompts/history`、`GET|POST /prompts/versions/{name}/{version}[/activate|/archive]`；`/health` 的 `prompt_registry` 字段披露登记数/激活数/当前生效版本与指纹，演示页显示「Prompt：版本」徽标。
+
 ---
 
 ## 可观测性

@@ -72,7 +72,7 @@ CREATE TABLE IF NOT EXISTS decisions (
     handoff_reason_code TEXT,         -- 结构化转人工原因码（第④项）
     model         TEXT,               -- 生成模型名（deepseek-chat / offline）
     git_sha       TEXT,               -- 决策发生在哪个构建版本
-    prompt_version TEXT,              -- 当时用的 prompt 版本（第⑨项会写真实值）
+    prompt_version TEXT,              -- 当时生效的 prompt 版本标签（第⑨项写真实值）
     cost_tier     TEXT,               -- 成本路由档位（第⑥项：rule/cheap/standard）
     cost_tokens   INTEGER DEFAULT 0,  -- 本次 LLM 总 token
     cost_cny      REAL DEFAULT 0,     -- 按单价表估算的费用（元）
@@ -154,6 +154,32 @@ CREATE TABLE IF NOT EXISTS experiments (
     rolled_back_at  TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_experiments_status ON experiments(status);
+
+-- Prompt 版本注册表（第⑨项）：正文 + sha256 + 生命周期，UNIQUE(name,version)
+CREATE TABLE IF NOT EXISTS prompt_versions (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    name            TEXT NOT NULL,       -- classify / draft / selfcheck
+    version         TEXT NOT NULL,       -- builtin / v1 / v2 ...
+    content         TEXT NOT NULL,       -- system 模板正文
+    content_sha256  TEXT NOT NULL,       -- 正文指纹，防止"同版本号不同内容"
+    status          TEXT NOT NULL DEFAULT 'draft',  -- builtin/draft/active/archived
+    changelog       TEXT NOT NULL DEFAULT '',
+    created_by      TEXT NOT NULL DEFAULT '',
+    created_at      TEXT DEFAULT CURRENT_TIMESTAMP,
+    activated_at    TEXT NOT NULL DEFAULT '',
+    UNIQUE(name, version)
+);
+CREATE INDEX IF NOT EXISTS idx_prompt_versions_status ON prompt_versions(status);
+
+-- 激活历史（第⑨项）：只追加，不覆盖；回滚按真实激活序列回溯
+CREATE TABLE IF NOT EXISTS prompt_activation_log (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    name          TEXT NOT NULL,
+    version       TEXT NOT NULL,
+    actor         TEXT NOT NULL DEFAULT '',
+    activated_at  TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_prompt_activation_name ON prompt_activation_log(name, id);
 """
 
 SEED_CUSTOMERS = [
@@ -334,13 +360,15 @@ def init_db(reset: bool = False) -> None:
     if resolve_backend() == "postgres":
         init_postgres_db(reset=reset)
         seed_postgres_data(SEED_CUSTOMERS, SEED_ORDERS, SEED_TICKETS, _seed_date)
+        from .prompt_registry import bootstrap_builtin
+        bootstrap_builtin()
         return
     with get_conn() as conn:
         cur = conn.cursor()
         if reset:
             for t in ("audit_events", "cost_events", "human_events", "human_queue",
                       "hard_cases", "decisions", "feedback", "tickets", "customers", "orders",
-                      "experiments"):
+                      "experiments", "prompt_versions", "prompt_activation_log"):
                 cur.execute(f"DROP TABLE IF EXISTS {t}")
         cur.executescript(SCHEMA)
         # 知识库注册表建表（第②项）。放在这里而非单独入口，保证任何
@@ -350,6 +378,9 @@ def init_db(reset: bool = False) -> None:
         # 人工闭环建表（第④项）
         from .human_loop import init_human_loop
         init_human_loop(cur)
+        # 内置 prompt 基线登记（第⑨项）：复用同一事务，幂等
+        from .prompt_registry import bootstrap_builtin
+        bootstrap_builtin(cur)
         # 轻量迁移：旧库可能没有下列列，补上（幂等）
         dec_cols = {r["name"] for r in cur.execute("PRAGMA table_info(decisions)").fetchall()}
         if "handoff_reason_code" not in dec_cols:

@@ -272,11 +272,15 @@ def run_ticket(
     #      刻意不默认用 customer_id：它本身会触发第⑥项"涉及客户数据→standard"，
     #      若拿它当分流键，实验档位覆盖将永远无法生效；需要按客户稳定时显式传 ab_key。
     from . import experiment as exp_mod
+    from . import prompt_registry as prompt_mod
     assignment = exp_mod.assign(ab_key or ticket_id)
     if assignment:
         metric_inc("tickemate_experiment_assign_total", {
             "experiment": assignment["experiment"], "variant": assignment["variant"],
         })
+    # 第⑨项：一次解析三个模板的生效正文；实验变体的 prompt_version 在此真正生效，
+    # 不再只是写进 decisions 的标签。节点只读 state，不各自查库。
+    prompt_bundle = prompt_mod.resolve_all((assignment or {}).get("prompt_version", ""))
 
     # 1) 取历史：显式传入优先，否则从 checkpointer 恢复
     prior = history
@@ -323,6 +327,7 @@ def run_ticket(
         "routing_mode_override": (assignment or {}).get("tier_mode", ""),
         "experiment_name": (assignment or {}).get("experiment", ""),
         "variant": (assignment or {}).get("variant", ""),
+        "prompt_versions": prompt_bundle,
     }
     result = graph.invoke(init_state, config=config)
 
@@ -370,8 +375,7 @@ def run_ticket(
             handoff_reason_code=(result.get("handoff") or {}).get("reason_code", ""),
             model=settings.model if settings.use_llm else "offline",
             git_sha=os.getenv("GIT_SHA", "dev"),
-            prompt_version=(assignment or {}).get("prompt_version", "")
-                           or os.getenv("PROMPT_VERSION", ""),
+            prompt_version=prompt_bundle["prompt_version"],
             cost_tier=cost_tier,
             cost_tokens=cost_report["total_tokens"],
             cost_cny=cost_report["estimated_cost_cny"],
@@ -426,6 +430,7 @@ def run_ticket(
         decision_id=decision_id,
         cost=cost_report,
         experiment=assignment or {},
+        prompt_version=prompt_bundle["prompt_version"],
     )
 
 

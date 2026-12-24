@@ -41,6 +41,7 @@ _PRAGMA = re.compile(r"^\s*PRAGMA\b", re.IGNORECASE)
 _ID_TABLES = frozenset({
     "feedback", "decisions", "hard_cases", "kb_entries", "kb_audit",
     "human_queue", "human_events", "audit_events", "experiments",
+    "prompt_versions", "prompt_activation_log",
 })
 
 
@@ -78,7 +79,8 @@ def adapt_sql(sql: str, returning_id: bool = True) -> str:
                 f"ON CONFLICT ({pk}) DO UPDATE SET {updates}")
 
     s = _OR_REPLACE.sub(_replace_into, s, count=1)
-    s = _OR_IGNORE.sub(lambda m: m.group(1).replace("INSERT OR IGNORE", "INSERT INTO")
+    # group(1) 已含 INTO，只去掉 "OR IGNORE"；补 INTO 会生成 "INSERT INTO INTO"
+    s = _OR_IGNORE.sub(lambda m: m.group(1).replace("INSERT OR IGNORE", "INSERT")
                        + " ON CONFLICT DO NOTHING", s, count=1)
     s = _SQLITE_NOW.sub(lambda m: "NOW() - INTERVAL '%s days'" % m.group(1).lstrip("-"), s)
     s = _SQLITE_NOW_PARAM.sub("NOW() + CAST(? AS INTERVAL)", s)
@@ -210,6 +212,22 @@ CREATE TABLE IF NOT EXISTS experiments (
     rolled_back_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_experiments_status ON experiments(status);
+
+CREATE TABLE IF NOT EXISTS prompt_versions (
+    id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL, version TEXT NOT NULL,
+    content TEXT NOT NULL, content_sha256 TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'draft', changelog TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ DEFAULT NOW(),
+    activated_at TEXT NOT NULL DEFAULT '',
+    UNIQUE(name, version)
+);
+CREATE INDEX IF NOT EXISTS idx_prompt_versions_status ON prompt_versions(status);
+
+CREATE TABLE IF NOT EXISTS prompt_activation_log (
+    id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL, version TEXT NOT NULL,
+    actor TEXT NOT NULL DEFAULT '', activated_at TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_prompt_activation_name ON prompt_activation_log(name, id);
 """
 
 
@@ -417,7 +435,8 @@ def init_postgres_db(reset: bool = False) -> None:
         if reset:
             for t in ("cost_events", "human_events", "human_queue", "hard_cases",
                       "decisions", "feedback", "tickets", "customers", "orders",
-                      "kb_audit", "kb_entries", "experiments"):
+                      "kb_audit", "kb_entries", "experiments", "prompt_versions",
+                      "prompt_activation_log"):
                 cur.execute(f"DROP TABLE IF EXISTS {t}")
         cur.executescript(POSTGRES_SCHEMA)
 

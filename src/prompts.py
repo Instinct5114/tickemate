@@ -66,14 +66,17 @@ def build_classify_messages(content: str, order_id: str = "", customer_id: str =
                             few_shot: list[tuple[str, str]] | None = None,
                             order_info: dict | None = None,
                             customer_info: dict | None = None,
-                            history_summary: str = ""):
+                            history_summary: str = "",
+                            system_template: str | None = None):
     """组装分类消息。few_shot 来自人工反馈回流。
 
     订单/客户上下文必须带"内容"而不只是编号：只说"订单号 A1002"，
     模型无从判断这单到底怎么了，只能反问客户要单号——这正是真实
     试用时暴露的问题（客户明明已登录、订单就在系统里）。
     """
-    msgs = [SystemMessage(CLASSIFY_SYSTEM.format(categories="、".join(CATEGORY_LIST)))]
+    msgs = [SystemMessage(
+        classify_system("、".join(CATEGORY_LIST), system_template)
+    )]
     for q, a in few_shot or []:
         msgs.append(HumanMessage(q))
         msgs.append(AIMessage(a))
@@ -148,26 +151,36 @@ DRAFT_SYSTEM = """你是电商客服的资深一线，负责起草给客户的�
 若【审核打回意见】不为空，说明上一版草稿已被审核驳回：
 必须逐条针对性修正，不要重写一篇跟上一版几乎一样的内容。"""
 
-DRAFT_PROMPT = ChatPromptTemplate.from_messages(
-    [
-        ("system", DRAFT_SYSTEM),
-        (
-            "human",
-            "{history_summary}\n"
-            "【岗位处置规范】\n{expert_persona}\n"
-            "【工单分类】{category}\n"
-            "【客户描述】{content}\n"
-            "【订单信息】{order_info}\n"
-            "【工具查询结果】{tool_results}\n"
-            "【知识库片段】\n{kb_context}\n"
-            "【人工修正参考】{feedback_fewshot}\n"
-            "【缺失信息】{missing_info}\n"
-            "【审核打回意见】{review_issues}\n\n"
-            "请输出回复草稿。若上面有历史对话，本轮回复要自然衔接（例如客户刚补上订单号，"
-            "就直接基于该单给出答复，不要重复追问已经补充过的信息）。",
-        ),
-    ]
+DRAFT_HUMAN = (
+    "{history_summary}\n"
+    "【岗位处置规范】\n{expert_persona}\n"
+    "【工单分类】{category}\n"
+    "【客户描述】{content}\n"
+    "【订单信息】{order_info}\n"
+    "【工具查询结果】{tool_results}\n"
+    "【知识库片段】\n{kb_context}\n"
+    "【人工修正参考】{feedback_fewshot}\n"
+    "【缺失信息】{missing_info}\n"
+    "【审核打回意见】{review_issues}\n\n"
+    "请输出回复草稿。若上面有历史对话，本轮回复要自然衔接（例如客户刚补上订单号，"
+    "就直接基于该单给出答复，不要重复追问已经补充过的信息）。"
 )
+
+DRAFT_PROMPT = ChatPromptTemplate.from_messages(
+    [("system", DRAFT_SYSTEM), ("human", DRAFT_HUMAN)]
+)
+
+
+def draft_prompt(system_template: str | None = None) -> ChatPromptTemplate:
+    """按注册表中的 system 版本重建草稿模板；None 用内置基线。
+
+    只替换 system，human 槽位始终由代码持有——版本正文不得偷偷改输入契约。
+    """
+    if not system_template:
+        return DRAFT_PROMPT
+    return ChatPromptTemplate.from_messages(
+        [("system", system_template), ("human", DRAFT_HUMAN)]
+    )
 
 
 # ------------------------------------------------------------------ 自检
@@ -192,16 +205,44 @@ SELFCHECK_SYSTEM = """你是质检员，判断一条回复草稿能不能直接�
 
 只输出 JSON：{{"passed": true/false, "issues": ["问题1", "问题2"]}}，不要解释文字。"""
 
-SELFCHECK_PROMPT = ChatPromptTemplate.from_messages(
-    [
-        ("system", SELFCHECK_SYSTEM),
-        (
-            "human",
-            "【客户描述】{content}\n"
-            "【知识库片段】{kb_context}\n"
-            "【工具查询结果】{tool_results}\n"
-            "【回复草稿】{draft}\n\n"
-            "请质检并输出 JSON。",
-        ),
-    ]
+SELFCHECK_HUMAN = (
+    "【客户描述】{content}\n"
+    "【知识库片段】{kb_context}\n"
+    "【工具查询结果】{tool_results}\n"
+    "【回复草稿】{draft}\n\n"
+    "请质检并输出 JSON。"
 )
+
+SELFCHECK_PROMPT = ChatPromptTemplate.from_messages(
+    [("system", SELFCHECK_SYSTEM), ("human", SELFCHECK_HUMAN)]
+)
+
+
+def selfcheck_prompt(system_template: str | None = None) -> ChatPromptTemplate:
+    """按注册表中的 system 版本重建质检模板；None 用内置基线。"""
+    if not system_template:
+        return SELFCHECK_PROMPT
+    return ChatPromptTemplate.from_messages(
+        [("system", system_template), ("human", SELFCHECK_HUMAN)]
+    )
+
+
+def classify_system(categories: str, system_template: str | None = None) -> str:
+    """按注册表中的 system 版本渲染分类 system 文本；None 用内置基线。"""
+    return (system_template or CLASSIFY_SYSTEM).format(categories=categories)
+
+
+# 第⑨项：内置基线登记到 prompt_versions（status=builtin），
+# 让"当前到底用的哪版正文"可查、可比、可复制出新版本。
+BUILTIN_SYSTEMS: dict[str, str] = {
+    "classify": CLASSIFY_SYSTEM,
+    "draft": DRAFT_SYSTEM,
+    "selfcheck": SELFCHECK_SYSTEM,
+}
+
+# 每个模板必须保留的锚点：防止上线一版丢掉关键约束/必填占位符的坏 prompt。
+REQUIRED_ANCHORS: dict[str, tuple[str, ...]] = {
+    "classify": ("{categories}", "只输出 JSON"),
+    "draft": ("知识库片段", "输出格式", "不许编造"),
+    "selfcheck": ("passed", "issues", "只输出 JSON"),
+}

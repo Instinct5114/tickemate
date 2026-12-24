@@ -32,10 +32,11 @@ from .evidence import hard_check
 from .logging_conf import log, trace_event
 from .metrics import inc as metric_inc
 from .prompts import (
-    DRAFT_PROMPT,
-    SELFCHECK_PROMPT,
     build_classify_messages,
+    draft_prompt,
+    selfcheck_prompt,
 )
+from .prompt_registry import system_template
 from .rag import kb_context_for_prompt, search_kb
 from .schema import Category, ClassifyResult, Handoff, KbHit, SelfCheckResult
 from .tools import ALL_TOOLS, escalate_to_human
@@ -201,6 +202,7 @@ def classify_node(state: dict) -> dict:
             msgs = build_classify_messages(
                 content, oid, cid, few_shot, order_info=o_info, customer_info=c_info,
                 history_summary=state.get("history_summary", ""),
+                system_template=system_template(state, "classify"),
             )
             metric_inc("tickemate_llm_calls_total", {"stage": "classify"})
             result = llm.with_structured_output(ClassifyResult).invoke(msgs)
@@ -467,7 +469,7 @@ def draft_node(state: dict) -> dict:
             fb_ctx = "\n".join(f"客户改后回复：{f['human_reply'][:120]}" for f in fb) \
                 or "（暂无同类人工修正参考）"
             issues = state.get("review_issues", [])
-            prompt = DRAFT_PROMPT.format(
+            prompt = draft_prompt(system_template(state, "draft")).format(
                 category=category,
                 content=state["raw_text"],
                 order_info=json.dumps(state.get("order_info"), ensure_ascii=False),
@@ -583,7 +585,7 @@ def selfcheck_node(state: dict) -> dict:
             tool_ctx = "\n".join(
                 f"- {r['tool']} → {r['result']}" for r in state.get("tool_results", [])
             ) or "（无工具调用）"
-            prompt = SELFCHECK_PROMPT.format(
+            prompt = selfcheck_prompt(system_template(state, "selfcheck")).format(
                 content=state["raw_text"],
                 kb_context=kb_context_for_prompt([KbHit(**h) for h in hits]),
                 tool_results=tool_ctx,

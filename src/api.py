@@ -24,6 +24,7 @@ from .compliance import compliance_check, delete_subject, purge_expired
 from .config import settings
 from .cost_router import route_info
 from . import experiment as exp_mod
+from . import prompt_registry as prompt_mod
 from .db import (add_hard_case, cost_stats, feedback_stats, feedback_stats_by_version,
                  get_cost_events, get_decision, hard_case_stats, init_db, list_hard_cases,
                  mark_adopted, resolve_hard_case, save_feedback,
@@ -37,7 +38,7 @@ from .logging_conf import fallback_counts, log, read_trace, setup_logging
 from .metrics import inc as metric_inc, render as render_metrics
 from .pii import mask_pii
 from .rag import get_kb, load_kb_chunks_managed, rebuild_index
-from .schema import ExperimentIn, HealthOut, TicketIn, TicketOut
+from .schema import ExperimentIn, HealthOut, PromptVersionIn, TicketIn, TicketOut
 from .security import (auth_info, client_ip_hash, guard, limiter_info,
                        validate_auth_config)
 from .storage import storage_info
@@ -78,7 +79,7 @@ app.add_middleware(
 
 def _audit_target(request: Request) -> str:
     """从 query 或 URL 路径提取审计目标（BaseHTTPMiddleware 外层取不到 path_params）。"""
-    for k in ("ticket_id", "decision_id", "queue_id", "case_id", "source"):
+    for k in ("ticket_id", "decision_id", "queue_id", "case_id", "source", "name", "version"):
         v = request.query_params.get(k)
         if v:
             return v
@@ -97,6 +98,8 @@ def _audit_target(request: Request) -> str:
         return parts[1]
     if parts[0] == "experiments" and len(parts) >= 2:
         return parts[1]
+    if parts[0] == "prompts" and parts[1:2] == ["versions"] and len(parts) >= 4:
+        return f"{parts[2]}/{parts[3]}"
     return ""
 
 
@@ -221,6 +224,7 @@ def health() -> HealthOut:
         rate_limit=limiter_info(),
         cost_routing=route_info(),
         experiment=exp_mod.active_info(),
+        prompt_registry=prompt_mod.registry_info(),
     )
 
 
@@ -699,3 +703,85 @@ def experiments_guardrail_check(name: str, auto_rollback: bool = True) -> dict:
         return exp_mod.guardrail_check(name, auto_rollback=auto_rollback)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
+
+
+# ------------------------------------------------------------------ Prompt 版本管理（第⑨项）
+
+@app.get("/prompts")
+def prompts_overview() -> dict:
+    """版本清单、当前生效与解析实况。"""
+    return {"versions": prompt_mod.list_versions(),
+            "active": prompt_mod.active_versions(),
+            "registry": prompt_mod.registry_info(),
+            "resolve": prompt_mod.resolve_all()}
+
+
+@app.get("/prompts/report")
+def prompts_report() -> dict:
+    """按 prompt_version 归因的效果对比：哪一版更好，用数据说话。"""
+    return prompt_mod.version_report()
+
+
+@app.get("/prompts/history")
+def prompts_history(name: str = "", limit: int = 20) -> dict:
+    """激活历史（最近在前），用于定位回滚目标与复盘。"""
+    return {"history": prompt_mod.activation_history(name or None, min(limit, 100))}
+
+
+@app.get("/prompts/resolve")
+def prompts_resolve(override_version: str = "") -> dict:
+    """解析实况：实验变体覆盖是否命中、最终生效哪版正文（不返回正文）。"""
+    r = prompt_mod.resolve_all(override_version)
+    return {"prompt_version": r["prompt_version"],
+            "override_version": r["override_version"],
+            "override_miss": r["override_miss"],
+            "resolved": {n: {k: v for k, v in d.items() if k != "content"}
+                         for n, d in r["resolved"].items()}}
+
+
+@app.post("/prompts/versions")
+def prompts_create(payload: PromptVersionIn, request: Request) -> dict:
+    """登记一版 prompt（draft，不自动生效）；上线前校验锚点与占位符。"""
+    try:
+        return prompt_mod.create_version(payload.name, payload.version, payload.content,
+                                         changelog=payload.changelog, actor=_actor(request))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@app.get("/prompts/versions/{name}/{version}")
+def prompts_detail(name: str, version: str) -> dict:
+    """版本详情，含正文与 sha256，便于核对线上到底跑了什么。"""
+    row = prompt_mod.get_version(name, version)
+    if not row:
+        raise HTTPException(status_code=404, detail=f"版本 {name}/{version} 不存在")
+    return row
+
+
+@app.post("/prompts/versions/{name}/{version}/activate")
+def prompts_activate(name: str, version: str, request: Request) -> dict:
+    """设为全局生效；同 name 的旧 active 自动归档，写 prompt.activate 审计。"""
+    try:
+        return {"version": prompt_mod.activate(name, version, actor=_actor(request)),
+                "active": prompt_mod.active_versions()}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@app.post("/prompts/versions/{name}/{version}/archive")
+def prompts_archive(name: str, version: str, request: Request) -> dict:
+    """下线当前生效版本，回到代码内置基线。"""
+    try:
+        return {"version": prompt_mod.archive_version(name, version, actor=_actor(request)),
+                "active": prompt_mod.active_versions()}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@app.post("/prompts/rollback")
+def prompts_rollback(name: str, request: Request) -> dict:
+    """一键回滚到上一个激活过的版本；无历史则下线当前版本回到内置基线。"""
+    try:
+        return prompt_mod.rollback_active(name, actor=_actor(request))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e

@@ -162,6 +162,7 @@
             <span class="badge green" id="cat">分类</span>
             <span class="badge blue" id="expert">专家</span>
             <span class="badge" id="exp" style="display:none;background:#eef2ff;color:#4338ca">灰度</span>
+            <span class="badge" id="pv" style="display:none;background:#ecfdf5;color:#047857" title="本轮实际生效的 Prompt 版本">Prompt</span>
             <span class="conf">置信度 <b id="conf">—</b></span>
             <span class="badge amber" id="route" style="display:none">转人工</span>
           </div>
@@ -391,6 +392,9 @@ function render(d){
   const exp = d.experiment||{};
   $('exp').style.display = exp.variant ? 'inline-flex' : 'none';
   if(exp.variant) $('exp').textContent = '灰度：' + (exp.experiment||'') + ' / ' + exp.variant;
+  const pv = d.prompt_version||'';
+  $('pv').style.display = pv ? 'inline-flex' : 'none';
+  if(pv) $('pv').textContent = 'Prompt：' + pv;
   // ---- 多 Agent 协作链路：分诊 → 专家子图 → 审核（可能多轮打回重写）
   const rounds = (d.review_history||[]);
   const steps = [
