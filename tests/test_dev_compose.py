@@ -162,3 +162,41 @@ def test_verify_script_spawns_two_instances_and_checks_cross_instance():
     assert "_wait_ready" in script
     assert "429" in script and "跨实例限流" in script
     assert "PostgresSaver 跨实例多轮记忆" in script
+
+
+def test_windows_crlf_cannot_break_container_shebang():
+    """Windows git clone 的 CRLF 会让 shebang 变成 bash\\r，容器 Restarting(127)。
+
+    三层防线：.gitattributes 强制 LF 检出、Dockerfile 构建时 sed 清洗 + bash
+    显式调用、dev_sync.bat 构建前就地修复已有 CRLF 工作区。
+    """
+    attrs = (ROOT / ".gitattributes").read_text(encoding="utf-8")
+    assert "*.sh text eol=lf" in attrs
+    assert "docker/entrypoint.sh text eol=lf" in attrs
+    df = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert r"sed -i 's/\r$//' docker/entrypoint.sh" in df
+    assert 'ENTRYPOINT ["bash", "/app/docker/entrypoint.sh"]' in df
+    bat = (ROOT / "scripts" / "dev_sync.bat").read_text(encoding="utf-8")
+    assert "call :fix_eol" in bat
+    assert "core.autocrlf false" in bat
+    assert "fix_eol.py" in bat
+    assert (ROOT / "scripts" / "fix_eol.py").is_file()
+    for sh in [ROOT / "docker" / "entrypoint.sh", *sorted((ROOT / "scripts").glob("*.sh"))]:
+        assert b"\r\n" not in sh.read_bytes(), f"{sh.name} 含 CRLF"
+
+
+def test_fix_eol_converts_crlf_shell_script(tmp_path):
+    """实证：CRLF 的 entrypoint 经 fix_eol.py 处理后变成 LF。"""
+    import subprocess
+    import sys
+
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "docker").mkdir()
+    fixer = tmp_path / "scripts" / "fix_eol.py"
+    fixer.write_bytes((ROOT / "scripts" / "fix_eol.py").read_bytes())
+    entry = tmp_path / "docker" / "entrypoint.sh"
+    entry.write_bytes(b"#!/usr/bin/env bash\r\nset -u\r\necho ok\r\n")
+    out = subprocess.run([sys.executable, str(fixer)], capture_output=True, text=True)
+    assert out.returncode == 0
+    assert "docker/entrypoint.sh" in out.stdout
+    assert entry.read_bytes() == b"#!/usr/bin/env bash\nset -u\necho ok\n"

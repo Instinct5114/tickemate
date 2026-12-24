@@ -211,7 +211,7 @@ tickemate/
 
 ## 开发进度
 
-> 全部 10 天计划已完成，并完成两轮企业级加固（v0.7 / v0.8 / v0.9）与 10 项企业级改造（进行中，已完成第①~⑥项）：**208 项单元测试全绿**（装了 `mcp` 时；未装则 205 passed + 1 skipped——`test_mcp.py` 整模块跳过，属预期，装 `pip install -r requirements-full.txt` 即恢复 208），另有 **6 项真实 PG/Redis 集成测试**（`pytest -m integration`，CI 用 service containers 跑）、26 条主评测 + 20 条独立检索评测 + 18 条对抗难例通过。第⑤项提供项目内一键启动真实 PG/Redis/PostgresSaver/Redis 限流与双实例联调脚本；第⑥项提供成本分级路由、token/费用归因与 ROI 基线对比（见下方对应章节）。
+> 全部 10 天计划已完成，并完成两轮企业级加固（v0.7 / v0.8 / v0.9）与 10 项企业级改造（进行中，已完成第①~⑥项）：**210 项单元测试全绿**（装了 `mcp` 时；未装则 207 passed + 1 skipped——`test_mcp.py` 整模块跳过，属预期，装 `pip install -r requirements-full.txt` 即恢复 210），另有 **6 项真实 PG/Redis 集成测试**（`pytest -m integration`，CI 用 service containers 跑）、26 条主评测 + 20 条独立检索评测 + 18 条对抗难例通过。第⑤项提供项目内一键启动真实 PG/Redis/PostgresSaver/Redis 限流与双实例联调脚本；第⑥项提供成本分级路由、token/费用归因与 ROI 基线对比（见下方对应章节）。
 
 | 天 | 任务 | 状态 |
 |---|---|---|
@@ -262,6 +262,8 @@ scripts\dev_sync.bat start   # Windows；内部先 docker compose ... build，�
 
 > 刻意不用 `up -d --build`：Compose 会先把本地 tag `tickemate:dev` 解析成 `docker.io/library/tickemate:dev` 去远端查 manifest，网络不通时报 `failed to resolve reference`，即使随后构建成功也会留一行吓人的 Error。分成 `build` + `up -d` 两步就没有这个误报。
 > dev 模式 api 设了 `PRECACHE_KB=0`（不在启动阻塞构建向量索引），健康检查 `start_period=120s`、`retries=12`，ui 对 api 用 `service_started`——避免 Windows 上 `--reload` + bind mount 启动慢，api 被判 unhealthy 后 ui 报 `dependency failed to start`。改了知识库 md 用 `scripts\dev_sync.bat reindex` 显式重建索引。
+>
+> **Windows CRLF 防护**：git 在 Windows 默认 `core.autocrlf=true`，会把 `docker/entrypoint.sh` 检出成 CRLF，容器 shebang 变成 `#!/usr/bin/env bash\r`，直接 `env: 'bash\r': No such file or directory` / `Restarting (127)`。项目内 `.gitattributes` 强制 `*.sh text eol=lf`；`Dockerfile` 构建时再 `sed -i 's/\r$//'` 且用 `ENTRYPOINT ["bash", "/app/docker/entrypoint.sh"]` 绕开 shebang；`scripts\dev_sync.bat` 在 build 前调用 `python scripts\fix_eol.py` 就地修复已有工作区。三层防线保证旧 clone 也能通过一次 `update` 自动修好。
 
 `docker compose ps` 应见 `postgres`、`redis`、`api`、`ui` 四个容器 healthy。
 `curl -s http://127.0.0.1:8000/health` 应见四项真实后端且 `degraded_reason` 全为空：

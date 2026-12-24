@@ -19,6 +19,7 @@ exit /b 1
 
 :start
 echo === 启动开发同步模式（本地文件夹 ^<^-> Docker 容器，构建含 PG/Redis 驱动的本地镜像）===
+call :fix_eol
 REM 分两步：先 build 再 up。用 up --build 时 Compose 会先尝试把 tickemate:dev
 REM 解析成 docker.io/library/tickemate:dev 去远端查 manifest，网络不通就报
 REM failed to resolve reference，即使后面构建成功也留下一行吓人的 Error。
@@ -64,6 +65,7 @@ if errorlevel 1 (
     echo   2. 若出现 local changes / diverged：先执行 git status 处理未提交改动或历史分叉
     exit /b 1
 )
+call :fix_eol
 set "NEED_BUILD=0"
 docker image inspect tickemate:dev >nul 2>nul
 if errorlevel 1 set "NEED_BUILD=1"
@@ -110,4 +112,12 @@ exit /b 0
 :stop
 echo === 停止开发同步容器 ===
 docker compose %COMPOSE% down
+exit /b 0
+
+:fix_eol
+REM Windows git 默认可能把 .sh 检出为 CRLF，导致容器 shebang 报 bash\r 并 127 重启。
+REM 关掉本仓库 autocrlf 并把现有 .sh 就地转回 LF；无 python 时由 Dockerfile 的 sed 兜底。
+git config --local core.autocrlf false
+where python >nul 2>nul
+if not errorlevel 1 python scripts\fix_eol.py
 exit /b 0
