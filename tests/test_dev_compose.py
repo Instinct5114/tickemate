@@ -208,6 +208,15 @@ def test_explicit_prod_backends_never_degrade_and_dev_deps_install_drivers():
     assert "pip install -r requirements-dev.txt" in fixture
 
 
+def test_integration_subprocess_decodes_utf8_on_windows():
+    """Windows 默认 gbk 会让 text=True 子进程读线程解码失败，必须显式 UTF-8。"""
+    script = (ROOT / "tests" / "integration" / "test_prod_stack.py").read_text(encoding="utf-8")
+    assert 'encoding="utf-8"' in script
+    assert 'errors="replace"' in script
+    assert '"PYTHONIOENCODING": "utf-8"' in script
+    assert "(r.stdout or \"\")" in script
+
+
 def test_fix_eol_converts_crlf_shell_script(tmp_path):
     """实证：CRLF 的 entrypoint 经 fix_eol.py 处理后变成 LF。"""
     import subprocess

@@ -112,11 +112,19 @@ def test_postgres_sql_dialects_and_decisions():
 
 def _run_in_subprocess(code: str) -> str:
     env = os.environ.copy()
-    env.update({"USE_LLM": "0", "EMBEDDING_BACKEND": "keyword", "PYTHONPATH": str(ROOT)})
+    # Windows 默认 locale 为 gbk，子进程日志含中文时 text=True 会由 _readerthread
+    # 用 gbk 解码失败并让 r.stdout 变成 None；统一强制 UTF-8 并容忍非法字节。
+    env.update({
+        "USE_LLM": "0", "EMBEDDING_BACKEND": "keyword", "PYTHONPATH": str(ROOT),
+        "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1",
+    })
     r = subprocess.run([sys.executable, "-c", code], cwd=str(ROOT), env=env,
-                       capture_output=True, text=True, timeout=60)
-    assert r.returncode == 0, f"子进程失败：{r.stderr[-800:]}"
-    return r.stdout.strip().splitlines()[-1]
+                       capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", timeout=60)
+    assert r.returncode == 0, f"子进程失败：{(r.stderr or '')[-800:]}"
+    out = (r.stdout or "").strip().splitlines()
+    assert out, f"子进程无输出（stderr={(r.stderr or '')[-800:]}）"
+    return out[-1]
 
 
 def test_postgres_saver_shares_memory_across_processes():
