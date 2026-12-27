@@ -43,12 +43,14 @@ def _free_port() -> int:
 
 
 def _get(url: str, path: str, **kw):
+    kw.setdefault("headers", {"X-API-Key": VERIFY_KEY})
     r = requests.get(url + path, timeout=20, **kw)
     r.raise_for_status()
     return r.json()
 
 
 def _post(url: str, path: str, **kw):
+    kw.setdefault("headers", {"X-API-Key": VERIFY_KEY})
     return requests.post(url + path, timeout=90, **kw)
 
 
@@ -142,6 +144,7 @@ def main() -> int:
                 "CACHE_BACKEND": "redis", "REDIS_URL": redis_url,
                 "CHECKPOINTER": "postgres", "RATE_LIMIT_BACKEND": "redis",
                 "RATE_LIMIT_QPM": str(args.qpm), "RATE_LIMIT_DAY": "100",
+                "AUTH_ENABLED": "1", "API_KEYS": VERIFY_KEY,
             })
             procs = [_spawn_instance(p1, env), _spawn_instance(p2, env)]
             url_a, url_b = f"http://127.0.0.1:{p1}", f"http://127.0.0.1:{p2}"

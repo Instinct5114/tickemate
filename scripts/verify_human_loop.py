@@ -8,7 +8,9 @@
 """
 from __future__ import annotations
 
+import os
 import sys
+from pathlib import Path
 
 import requests
 
@@ -16,13 +18,34 @@ BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8000"
 TID = "T-VERIFY-HUMAN"
 
 
+def _api_key() -> str:
+    """第⑦项起鉴权默认开：优先环境变量 API_KEYS，其次读本机 .env。"""
+    raw = os.getenv("API_KEYS", "")
+    if not raw:
+        env_file = Path(__file__).resolve().parents[1] / ".env"
+        if env_file.is_file():
+            for line in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.strip().startswith("API_KEYS="):
+                    raw = line.strip().split("=", 1)[1].strip().strip('"').strip("'")
+                    break
+    key = next((k.strip() for k in raw.split(",") if k.strip()), "")
+    if not key:
+        raise SystemExit("❌ 服务已开启鉴权，请在环境变量或 .env 中设置 API_KEYS")
+    return key
+
+
+H = {"X-API-Key": _api_key()}
+
+
 def _get(path, **kwargs):
+    kwargs.setdefault("headers", H)
     r = requests.get(BASE + path, timeout=20, **kwargs)
     r.raise_for_status()
     return r.json()
 
 
 def _post(path, **kwargs):
+    kwargs.setdefault("headers", H)
     r = requests.post(BASE + path, timeout=60, **kwargs)
     r.raise_for_status()
     return r.json()
@@ -34,6 +57,7 @@ def cleanup() -> None:
     走 src.db.get_conn() 而不是直连 SQLite 文件，
     这样真实 PostgreSQL 后端下也能真正清理干净。
     """
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from src.db import get_conn
 
     with get_conn() as conn:

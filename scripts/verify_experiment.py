@@ -77,10 +77,24 @@ def _wait_ready(base: str, proc: subprocess.Popen) -> None:
 
 def _cleanup() -> None:
     from src.db import get_conn
+    from src.storage import resolve_backend
     with get_conn() as conn:
         conn.execute("DELETE FROM experiments WHERE name IN (?,?)", (EXP_AUTO, EXP_MANUAL))
         for table in ("feedback", "hard_cases", "decisions", "cost_events", "tickets"):
             conn.execute(f"DELETE FROM {table} WHERE ticket_id LIKE ?", (TID + "%",))
+        # 重复验收时 PostgresSaver 若残留同 ticket_id 的 conversation，会被当成
+        # 「多轮上下文」强制 standard，使实验档位覆盖失效；清理本脚本的 thread。
+        if resolve_backend() == "postgres":
+            ckpt_tables = ("checkpoint_writes", "checkpoint_blobs", "checkpoints")
+        else:
+            ckpt_tables = tuple(
+                r[0] for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            )
+        for table in ckpt_tables:
+            if table in ("checkpoint_writes", "checkpoint_blobs", "checkpoints"):
+                conn.execute(f"DELETE FROM {table} WHERE thread_id LIKE ?", (TID + "%",))
 
 
 def main() -> int:

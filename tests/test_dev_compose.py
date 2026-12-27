@@ -218,6 +218,32 @@ def test_integration_subprocess_decodes_utf8_on_windows():
     assert "(r.stdout or \"\")" in script
 
 
+def test_verify_scripts_adapt_to_default_auth():
+    """第⑦项鉴权默认开后，所有验收脚本必须带 API Key；实验脚本还需清理 checkpointer 历史。"""
+    for name in ("verify_kb_workflow.py", "verify_human_loop.py",
+                 "verify_cost_routing.py", "verify_prod_stack.py"):
+        text = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+        assert "X-API-Key" in text, name
+    for name in ("verify_cost_routing.py", "verify_prod_stack.py"):
+        text = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+        assert '"API_KEYS"' in text, name
+    exp = (ROOT / "scripts" / "verify_experiment.py").read_text(encoding="utf-8")
+    assert "checkpoint_writes" in exp and "checkpoint_blobs" in exp
+
+
+def test_docker_workflow_smoke_provides_api_keys():
+    """第⑦项后鉴权默认开且空白名单硬失败，CI 冒烟必须带 API_KEYS 并验证鉴权。"""
+    import yaml
+
+    wf = yaml.safe_load((ROOT / ".github" / "workflows" / "docker.yml").read_text(encoding="utf-8"))
+    steps = wf["jobs"]["smoke"]["steps"]
+    smoke = next(s for s in steps if s.get("name") == "启动并检查健康")["run"]
+    assert "-e AUTH_ENABLED=1" in smoke
+    assert "-e API_KEYS=" in smoke
+    assert "== 401" in smoke and "== 200" in smoke
+    assert "publish" in wf["jobs"] and "smoke" in wf["jobs"]["publish"]["needs"]
+
+
 def test_fix_eol_converts_crlf_shell_script(tmp_path):
     """实证：CRLF 的 entrypoint 经 fix_eol.py 处理后变成 LF。"""
     import subprocess

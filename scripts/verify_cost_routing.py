@@ -34,6 +34,10 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
+KEY = "verify-cost-routing-key"
+H = {"X-API-Key": KEY}
+
+
 def _spawn(mode: str, port: int, env: dict) -> subprocess.Popen:
     e = os.environ.copy()
     e.update(env)
@@ -43,6 +47,7 @@ def _spawn(mode: str, port: int, env: dict) -> subprocess.Popen:
         "USE_LLM": "1",
         "RATE_LIMIT_ENABLED": "0",
         "CACHE_ENABLED": "0",
+        "AUTH_ENABLED": "1", "API_KEYS": KEY,
         "EMBEDDING_BACKEND": os.getenv("EMBEDDING_BACKEND", "keyword"),
     })
     p = subprocess.Popen(
@@ -67,7 +72,7 @@ def _wait_ready(base: str, proc: subprocess.Popen) -> None:
 
 
 def _post(base: str, path: str, body: dict) -> dict:
-    r = requests.post(base + path, json=body, timeout=90)
+    r = requests.post(base + path, json=body, headers=H, timeout=90)
     r.raise_for_status()
     return r.json()
 
@@ -123,7 +128,7 @@ def main() -> int:
         _wait_ready(base_b, pb)
         _wait_ready(base_c, pc)
         print("=== 1) /health 真实后端与成本路由披露 ===")
-        h = requests.get(base_a + "/health", timeout=5).json()
+        h = requests.get(base_a + "/health", headers=H, timeout=5).json()
         assert h["storage"]["backend"] == "postgres"
         assert h["cache"]["backend"] == "redis"
         assert h["storage"]["checkpointer_info"]["backend"] == "postgres"
@@ -156,13 +161,13 @@ def main() -> int:
               "（aggressive 模式在审核打回时会自动升级 standard，属安全兜底）")
 
         print("=== 4) 落库统计与指标一致性 ===")
-        st = requests.get(base_a + "/cost/stats", timeout=5).json()
+        st = requests.get(base_a + "/cost/stats", headers=H, timeout=5).json()
         assert st["total_calls"] >= a1["cost"]["calls"] + a2["cost"]["calls"]
         assert st["by_tier"]["cheap"]["calls"] >= a1["cost"]["calls"]
         assert st["by_tier"]["standard"]["calls"] >= a2["cost"]["calls"]
-        d = requests.get(base_a + f"/decisions/{a1['decision_id']}", timeout=5).json()
+        d = requests.get(base_a + f"/decisions/{a1['decision_id']}", headers=H, timeout=5).json()
         assert len(d["cost_events"]) == a1["cost"]["calls"]
-        metrics = requests.get(base_a + "/metrics", timeout=5).text
+        metrics = requests.get(base_a + "/metrics", headers=H, timeout=5).text
         assert "tickemate_llm_tokens_total" in metrics
         assert "tickemate_estimated_cost_cny_total" in metrics
         assert "tickemate_cost_route_total" in metrics
@@ -176,7 +181,7 @@ def main() -> int:
                      {"ticket_id": f"{TID}-BASE", "content": "退款多久到账"})
         assert base["cost"]["tier"] == "standard", base["cost"]
         assert base["cost"]["total_tokens"] > 0, base["cost"]
-        roi = requests.get(base_a + "/cost/roi", timeout=5).json()
+        roi = requests.get(base_a + "/cost/roi", headers=H, timeout=5).json()
         assert roi["baseline"]["available"] is True, roi["baseline"]
         assert roi["baseline"]["sample_decisions"] >= 1
         assert roi["by_tier"]["cheap"]["saved_tokens"] > 0, roi["by_tier"]
@@ -186,7 +191,7 @@ def main() -> int:
         assert "cheap" in roi["tier_share"] and "standard" in roi["tier_share"]
         assert "unknown" not in roi["tier_share"], "历史无归因决策不得混入 ROI 基线"
         assert roi["total"]["decisions"] >= 4
-        m2 = requests.get(base_a + "/metrics", timeout=5).text
+        m2 = requests.get(base_a + "/metrics", headers=H, timeout=5).text
         assert "tickemate_cost_saving_rate" in m2
         assert "tickemate_estimated_cost_saved_cny" in m2
         print(f"  基线: n={roi['baseline']['sample_decisions']} "

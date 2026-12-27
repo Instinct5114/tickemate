@@ -78,8 +78,11 @@ jobs:
 
       - name: 启动并检查健康
         run: |
+          # 第⑦项起 AUTH_ENABLED 默认开且白名单为空时启动硬失败，
+          # 冒烟必须显式提供 CI 专用 key，同时顺带验证鉴权与 /metrics。
           docker run -d --name smoke -p 8000:8000 \
             -e USE_LLM=0 -e EMBEDDING_BACKEND=keyword -e PRECACHE_KB=0 \
+            -e AUTH_ENABLED=1 -e API_KEYS=ci-smoke-key \
             "${{ needs.build.outputs.image }}:${{ needs.build.outputs.tag }}"
           for i in $(seq 1 30); do
             code=$(curl -s -o /tmp/h.json -w '%{http_code}' http://127.0.0.1:8000/health || true)
@@ -89,14 +92,33 @@ jobs:
           echo "--- /health ---"; cat /tmp/h.json; echo
           docker logs smoke | tail -20
           python3 - <<'PY'
-          import json, os
+          import json, os, urllib.request, urllib.error
           d = json.load(open('/tmp/h.json'))
           assert d['status'] == 'ok', d
           sha = d['build']['git_sha']
           want = os.environ['GITHUB_SHA'][:8]
           assert sha == want, f"镜像构建号 {sha} 与提交 {want} 不一致"
           assert d['build']['build_time'], "CI 镜像必须带 build_time（为空说明是本地 build 的）"
-          print(f"OK  health=200  version={d['build']['version']}  git_sha={sha}")
+          assert d['auth']['enabled'] is True, d.get('auth')
+
+          def call(path, key=None, payload=None):
+              data = json.dumps(payload).encode() if payload is not None else None
+              headers = {'Content-Type': 'application/json'} if data else {}
+              if key:
+                  headers['X-API-Key'] = key
+              req = urllib.request.Request('http://127.0.0.1:8000' + path,
+                                           data=data, headers=headers)
+              try:
+                  with urllib.request.urlopen(req, timeout=10) as r:
+                      return r.status
+              except urllib.error.HTTPError as e:
+                  return e.code
+
+          assert call('/metrics') == 200, "公开 /metrics 必须可读"
+          assert call('/tickets/process', payload={'ticket_id': 'T-CI', 'content': '退款'}) == 401
+          assert call('/tickets/process', key='ci-smoke-key',
+                      payload={'ticket_id': 'T-CI', 'content': '退款'}) == 200
+          print(f"OK  health=200  auth=on  version={d['build']['version']}  git_sha={sha}")
           PY
 
       - name: 清理
