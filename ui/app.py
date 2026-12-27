@@ -21,10 +21,11 @@ st.caption("分类 → 检索 → 自主工具调用 → 草稿 → 置信度不
 with st.sidebar:
     st.subheader("运行参数")
     st.code(f"API：{API_BASE}", language="text")
-    # 第⑦项：鉴权默认开，控制台需带 API_KEYS 中的 key
-    api_key = st.text_input("API Key（鉴权开启时必填）",
-                            value=os.getenv("API_KEY", ""), type="password")
-    auth_headers = {"X-API-Key": api_key.strip()} if api_key.strip() else {}
+    # 凭据只留在服务端环境变量（与 api 同一内网），页面不提供 API Key 输入框。
+    # X-API-Key 由本服务在服务端代持并调内部 api；浏览器永远看不到明文密钥。
+    _server_key = (os.getenv("DEMO_API_KEY") or os.getenv("API_KEYS") or "").split(",")[0].strip()
+    auth_headers = {"X-API-Key": _server_key} if _server_key else {}
+    st.caption("鉴权：服务端凭据代持（前端零密钥）")
     try:
         h = requests.get(f"{API_BASE}/health", timeout=3).json()
         st.success(f"服务在线 · 模型 {h.get('model')} · 工具 {h.get('tools')} 个")

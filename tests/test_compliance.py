@@ -188,7 +188,10 @@ def test_compliance_contracts_across_config_and_frontends():
     for forbidden in ("X-API-Key", "localStorage", "modal-key", "tickemate_api_key"):
         assert forbidden not in page, f"前端不得接触 API Key：{forbidden}"
     assert "btn-logout" in page
-    assert "X-API-Key" in (ROOT / "ui" / "app.py").read_text(encoding="utf-8")
+    ui_page = (ROOT / "ui" / "app.py").read_text(encoding="utf-8")
+    assert "API Key（鉴权开启时必填）" not in ui_page
+    assert 'os.getenv("API_KEYS"' in ui_page
+    assert "X-API-Key" in ui_page
     script = (ROOT / "scripts" / "verify_compliance.py").read_text(encoding="utf-8")
     for kw in ("401", "/compliance/check", "/audit/events",
                "/compliance/audit-verify", "/compliance/delete-subject",

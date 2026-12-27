@@ -55,6 +55,14 @@ def test_production_compose_keeps_source_isolated():
     assert "./logs:/app/logs" in base["services"]["api"]["volumes"]
 
 
+def test_ui_service_reads_server_credentials_from_env_file():
+    """ui(Streamlit) 与 api 同样从 .env 读取服务端凭据，页面不要求用户手填 API Key。"""
+    base = _load("docker-compose.yml")
+    for svc in ("api", "ui"):
+        env_files = base["services"][svc].get("env_file", [])
+        assert any((e.get("path") if isinstance(e, dict) else e) == ".env" for e in env_files)
+
+
 def test_one_click_scripts_reference_dev_compose():
     for name in ("dev_sync.bat", "dev_sync.sh"):
         script = (ROOT / "scripts" / name).read_text(encoding="utf-8")

@@ -89,6 +89,9 @@ services:
   ui:
     image: ${IMAGE:-ghcr.io/instinct5114/tickemate:latest}
     command: streamlit run ui/app.py --server.address 0.0.0.0 --server.port 8501
+    env_file:
+      - path: .env
+        required: false   # 与 api 同源读取服务端凭据，页面不接触 API_KEYS
     environment:
       API_BASE: http://api:8000
       PRECACHE_KB: "0"     # 索引由 api 建，ui 不重复调 embedding 接口
