@@ -1,0 +1,345 @@
+{
+  "total": 37,
+  "failed": 0,
+  "capabilities": {
+    "③审核依据锚定": {
+      "total": 2,
+      "passed": 2
+    },
+    "①评测闭环": {
+      "total": 8,
+      "passed": 8
+    },
+    "④人工闭环": {
+      "total": 6,
+      "passed": 6
+    },
+    "②知识库工程化": {
+      "total": 4,
+      "passed": 4
+    },
+    "⑤PG/Redis 与⑥成本": {
+      "total": 1,
+      "passed": 1
+    },
+    "⑥成本分级与 ROI": {
+      "total": 2,
+      "passed": 2
+    },
+    "⑦安全合规": {
+      "total": 4,
+      "passed": 4
+    },
+    "⑧灰度回滚 A/B": {
+      "total": 4,
+      "passed": 4
+    },
+    "⑨Prompt 版本管理": {
+      "total": 4,
+      "passed": 4
+    },
+    "⑩监控告警": {
+      "total": 2,
+      "passed": 2
+    }
+  },
+  "failures": [],
+  "details": [
+    {
+      "id": "G01",
+      "capability": "③审核依据锚定",
+      "title": "处理一条转人工工单，取得决策快照",
+      "method": "POST",
+      "path": "/tickets/process",
+      "errors": []
+    },
+    {
+      "id": "G02",
+      "capability": "③审核依据锚定",
+      "title": "查询决策快照与证据锚定明细",
+      "method": "GET",
+      "path": "/decisions/1116",
+      "errors": []
+    },
+    {
+      "id": "G03",
+      "capability": "①评测闭环",
+      "title": "提交人工改写反馈并关联决策快照",
+      "method": "POST",
+      "path": "/feedback",
+      "errors": []
+    },
+    {
+      "id": "G04",
+      "capability": "①评测闭环",
+      "title": "切换反馈采纳标记",
+      "method": "PATCH",
+      "path": "/feedback/13/adopt",
+      "errors": []
+    },
+    {
+      "id": "G05",
+      "capability": "①评测闭环",
+      "title": "恢复反馈采纳标记",
+      "method": "PATCH",
+      "path": "/feedback/13/adopt",
+      "errors": []
+    },
+    {
+      "id": "G06",
+      "capability": "①评测闭环",
+      "title": "查看反馈总览与按版本效果",
+      "method": "GET",
+      "path": "/feedback/stats",
+      "errors": []
+    },
+    {
+      "id": "G07",
+      "capability": "①评测闭环",
+      "title": "查看按版本反馈统计",
+      "method": "GET",
+      "path": "/feedback/stats/by-version",
+      "errors": []
+    },
+    {
+      "id": "G08",
+      "capability": "①评测闭环",
+      "title": "手动沉淀一条对抗难例",
+      "method": "POST",
+      "path": "/hard-cases",
+      "errors": []
+    },
+    {
+      "id": "G09",
+      "capability": "①评测闭环",
+      "title": "查看难例池",
+      "method": "GET",
+      "path": "/hard-cases",
+      "errors": []
+    },
+    {
+      "id": "G10",
+      "capability": "①评测闭环",
+      "title": "标记难例已修复",
+      "method": "PATCH",
+      "path": "/hard-cases/25/resolve",
+      "errors": []
+    },
+    {
+      "id": "G11",
+      "capability": "④人工闭环",
+      "title": "读取原因码与分级 SLA 字典",
+      "method": "GET",
+      "path": "/human/reason-codes",
+      "errors": []
+    },
+    {
+      "id": "G12",
+      "capability": "④人工闭环",
+      "title": "查询人工坐席队列",
+      "method": "GET",
+      "path": "/human/queue",
+      "errors": []
+    },
+    {
+      "id": "G13",
+      "capability": "④人工闭环",
+      "title": "坐席认领工单",
+      "method": "POST",
+      "path": "/human/queue/401/claim",
+      "errors": []
+    },
+    {
+      "id": "G14",
+      "capability": "④人工闭环",
+      "title": "坐席记录处置备注",
+      "method": "POST",
+      "path": "/human/queue/401/note",
+      "errors": []
+    },
+    {
+      "id": "G15",
+      "capability": "④人工闭环",
+      "title": "坐席结单并自动回流反馈/难例",
+      "method": "POST",
+      "path": "/human/queue/401/resolve",
+      "errors": []
+    },
+    {
+      "id": "G16",
+      "capability": "④人工闭环",
+      "title": "查看人工队列 SLA 统计",
+      "method": "GET",
+      "path": "/human/stats",
+      "errors": []
+    },
+    {
+      "id": "G17",
+      "capability": "②知识库工程化",
+      "title": "登记一条 draft 知识条目（不立即生效）",
+      "method": "POST",
+      "path": "/kb/entries",
+      "errors": []
+    },
+    {
+      "id": "G18",
+      "capability": "②知识库工程化",
+      "title": "查看 KB 冲突检测与策略过滤预览",
+      "method": "GET",
+      "path": "/kb/conflicts",
+      "errors": []
+    },
+    {
+      "id": "G19",
+      "capability": "②知识库工程化",
+      "title": "发布条目并检查审核流水",
+      "method": "POST",
+      "path": "/kb/publish",
+      "errors": []
+    },
+    {
+      "id": "G20",
+      "capability": "②知识库工程化",
+      "title": "重建索引并清理临时登记",
+      "method": "POST",
+      "path": "/kb/reindex",
+      "errors": []
+    },
+    {
+      "id": "G21",
+      "capability": "⑤PG/Redis 与⑥成本",
+      "title": "核对真实存储/缓存/限流与成本路由形态",
+      "method": "GET",
+      "path": "/health",
+      "errors": []
+    },
+    {
+      "id": "G22",
+      "capability": "⑥成本分级与 ROI",
+      "title": "查看成本统计与档位分布",
+      "method": "GET",
+      "path": "/cost/stats",
+      "errors": []
+    },
+    {
+      "id": "G23",
+      "capability": "⑥成本分级与 ROI",
+      "title": "查看 always-standard 基线对比与 ROI",
+      "method": "GET",
+      "path": "/cost/roi",
+      "errors": []
+    },
+    {
+      "id": "G24",
+      "capability": "⑦安全合规",
+      "title": "执行 9 项合规自检",
+      "method": "GET",
+      "path": "/compliance/check",
+      "errors": []
+    },
+    {
+      "id": "G25",
+      "capability": "⑦安全合规",
+      "title": "校验审计哈希链完整性",
+      "method": "GET",
+      "path": "/compliance/audit-verify",
+      "errors": []
+    },
+    {
+      "id": "G26",
+      "capability": "⑦安全合规",
+      "title": "查询脱敏审计流水",
+      "method": "GET",
+      "path": "/audit/events",
+      "errors": []
+    },
+    {
+      "id": "G27",
+      "capability": "⑦安全合规",
+      "title": "留存清理（dry_run 不删数据）",
+      "method": "POST",
+      "path": "/compliance/purge",
+      "errors": []
+    },
+    {
+      "id": "G28",
+      "capability": "⑧灰度回滚 A/B",
+      "title": "创建灰度实验（control 50 / treatment 50）",
+      "method": "POST",
+      "path": "/experiments",
+      "errors": []
+    },
+    {
+      "id": "G29",
+      "capability": "⑧灰度回滚 A/B",
+      "title": "启动 20% 灰度并调整到 50%",
+      "method": "POST",
+      "path": "/experiments/demo_144710/start",
+      "errors": []
+    },
+    {
+      "id": "G30",
+      "capability": "⑧灰度回滚 A/B",
+      "title": "护栏核对并人工回滚",
+      "method": "POST",
+      "path": "/experiments/demo_144710/guardrail-check",
+      "errors": []
+    },
+    {
+      "id": "G31",
+      "capability": "⑧灰度回滚 A/B",
+      "title": "执行一键回滚并核对实验报告",
+      "method": "POST",
+      "path": "/experiments/demo_144710/rollback",
+      "errors": []
+    },
+    {
+      "id": "G32",
+      "capability": "⑨Prompt 版本管理",
+      "title": "查看 Prompt 注册表与解析实况",
+      "method": "GET",
+      "path": "/prompts",
+      "errors": []
+    },
+    {
+      "id": "G33",
+      "capability": "⑨Prompt 版本管理",
+      "title": "登记带必要锚点的新版本",
+      "method": "POST",
+      "path": "/prompts/versions",
+      "errors": []
+    },
+    {
+      "id": "G34",
+      "capability": "⑨Prompt 版本管理",
+      "title": "激活新版本并核对激活历史",
+      "method": "POST",
+      "path": "/prompts/versions/classify/v_demo_144710/activate",
+      "errors": []
+    },
+    {
+      "id": "G35",
+      "capability": "⑨Prompt 版本管理",
+      "title": "回滚到上一个生效版本",
+      "method": "POST",
+      "path": "/prompts/rollback",
+      "errors": []
+    },
+    {
+      "id": "G36",
+      "capability": "⑩监控告警",
+      "title": "拉取 Prometheus 指标文本",
+      "method": "GET",
+      "path": "/metrics",
+      "errors": []
+    },
+    {
+      "id": "G37",
+      "capability": "⑩监控告警",
+      "title": "核对监控与实验/Prompt 实况字段",
+      "method": "GET",
+      "path": "/health",
+      "errors": []
+    }
+  ]
+}

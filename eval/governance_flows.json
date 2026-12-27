@@ -1,0 +1,558 @@
+{
+  "version": "v1-interview",
+  "name": "企业级治理链路端到端测试集（10 项能力 / 30 条 API 契约用例）",
+  "note": "按序执行，覆盖 ①评测闭环 ②知识库工程化 ③审核依据锚定 ④人工闭环 ⑤PG/Redis ⑥成本与ROI ⑦安全合规 ⑧灰度回滚A/B ⑨Prompt版本 ⑩监控告警。占位符 ${RUN_TAG}/${DECISION_ID}/${QUEUE_ID}/${CASE_ID}/${FEEDBACK_ID}/${EXP}/${PV} 由执行器注入。",
+  "cases": [
+    {
+      "id": "G01",
+      "capability": "③审核依据锚定",
+      "title": "处理一条转人工工单，取得决策快照",
+      "method": "POST",
+      "path": "/tickets/process",
+      "json": {
+        "ticket_id": "T-FLOW-${RUN_TAG}",
+        "content": "我要投诉，订单 A1008 必须赔我 500 元",
+        "customer_id": "C007",
+        "order_id": "A1008"
+      },
+      "assert": {
+        "status": 200,
+        "json": {
+          "need_human": true
+        }
+      },
+      "capture": {
+        "DECISION_ID": "decision_id"
+      },
+      "as": "body"
+    },
+    {
+      "id": "G02",
+      "capability": "③审核依据锚定",
+      "title": "查询决策快照与证据锚定明细",
+      "method": "GET",
+      "path": "/decisions/${DECISION_ID}",
+      "assert": {
+        "status": 200,
+        "json_path": [
+          "kb_sources",
+          "handoff_reason_code",
+          "prompt_version"
+        ]
+      }
+    },
+    {
+      "id": "G03",
+      "capability": "①评测闭环",
+      "title": "提交人工改写反馈并关联决策快照",
+      "method": "POST",
+      "path": "/feedback",
+      "json": {
+        "ticket_id": "T-FLOW-${RUN_TAG}",
+        "ai_draft": "您好，赔付需人工核实",
+        "human_reply": "已由二线核实并按订单金额上限赔付，回访确认",
+        "category": "其他",
+        "adopted": true,
+        "decision_id": "${DECISION_ID}",
+        "query": "必须赔我 500 元"
+      },
+      "assert": {
+        "status": 200,
+        "json": {
+          "ok": true
+        }
+      },
+      "capture": {
+        "FEEDBACK_ID": "feedback_id"
+      }
+    },
+    {
+      "id": "G04",
+      "capability": "①评测闭环",
+      "title": "切换反馈采纳标记",
+      "method": "PATCH",
+      "path": "/feedback/${FEEDBACK_ID}/adopt",
+      "json": {
+        "adopted": false
+      },
+      "assert": {
+        "status": 200,
+        "json": {
+          "adopted": false
+        }
+      }
+    },
+    {
+      "id": "G05",
+      "capability": "①评测闭环",
+      "title": "恢复反馈采纳标记",
+      "method": "PATCH",
+      "path": "/feedback/${FEEDBACK_ID}/adopt",
+      "json": {
+        "adopted": true
+      },
+      "assert": {
+        "status": 200,
+        "json": {
+          "adopted": true
+        }
+      }
+    },
+    {
+      "id": "G06",
+      "capability": "①评测闭环",
+      "title": "查看反馈总览与按版本效果",
+      "method": "GET",
+      "path": "/feedback/stats",
+      "assert": {
+        "status": 200
+      }
+    },
+    {
+      "id": "G07",
+      "capability": "①评测闭环",
+      "title": "查看按版本反馈统计",
+      "method": "GET",
+      "path": "/feedback/stats/by-version",
+      "assert": {
+        "status": 200
+      }
+    },
+    {
+      "id": "G08",
+      "capability": "①评测闭环",
+      "title": "手动沉淀一条对抗难例",
+      "method": "POST",
+      "path": "/hard-cases",
+      "json": {
+        "query": "面试演示对抗探针 ${RUN_TAG}",
+        "source": "退款与售后.md",
+        "category": "退款售后",
+        "reason": "interview_probe"
+      },
+      "assert": {
+        "status": 200,
+        "json": {
+          "ok": true
+        }
+      },
+      "capture": {
+        "CASE_ID": "case_id"
+      }
+    },
+    {
+      "id": "G09",
+      "capability": "①评测闭环",
+      "title": "查看难例池",
+      "method": "GET",
+      "path": "/hard-cases",
+      "assert": {
+        "status": 200,
+        "json_path": [
+          "cases"
+        ]
+      }
+    },
+    {
+      "id": "G10",
+      "capability": "①评测闭环",
+      "title": "标记难例已修复",
+      "method": "PATCH",
+      "path": "/hard-cases/${CASE_ID}/resolve",
+      "json": {
+        "resolved": true
+      },
+      "assert": {
+        "status": 200,
+        "json": {
+          "resolved": true
+        }
+      }
+    },
+    {
+      "id": "G11",
+      "capability": "④人工闭环",
+      "title": "读取原因码与分级 SLA 字典",
+      "method": "GET",
+      "path": "/human/reason-codes",
+      "assert": {
+        "status": 200,
+        "json_path": [
+          "codes"
+        ]
+      }
+    },
+    {
+      "id": "G12",
+      "capability": "④人工闭环",
+      "title": "查询人工坐席队列",
+      "method": "GET",
+      "path": "/human/queue",
+      "assert": {
+        "status": 200,
+        "json_path": [
+          "items"
+        ]
+      },
+      "capture": {
+        "QUEUE_ID": "items.0.id"
+      }
+    },
+    {
+      "id": "G13",
+      "capability": "④人工闭环",
+      "title": "坐席认领工单",
+      "method": "POST",
+      "path": "/human/queue/${QUEUE_ID}/claim",
+      "json": {
+        "assignee": "interview_agent"
+      },
+      "assert": {
+        "status": 200,
+        "json": {
+          "ok": true
+        }
+      }
+    },
+    {
+      "id": "G14",
+      "capability": "④人工闭环",
+      "title": "坐席记录处置备注",
+      "method": "POST",
+      "path": "/human/queue/${QUEUE_ID}/note",
+      "json": {
+        "note": "已核对订单轨迹与赔付上限",
+        "actor": "interview_agent"
+      },
+      "assert": {
+        "status": 200,
+        "json": {
+          "ok": true
+        }
+      }
+    },
+    {
+      "id": "G15",
+      "capability": "④人工闭环",
+      "title": "坐席结单并自动回流反馈/难例",
+      "method": "POST",
+      "path": "/human/queue/${QUEUE_ID}/resolve",
+      "json": {
+        "resolution": "已向客户解释平台赔付口径并完成二线核实",
+        "actor": "interview_agent",
+        "adopted": true
+      },
+      "assert": {
+        "status": 200,
+        "json": {
+          "ok": true
+        }
+      }
+    },
+    {
+      "id": "G16",
+      "capability": "④人工闭环",
+      "title": "查看人工队列 SLA 统计",
+      "method": "GET",
+      "path": "/human/stats",
+      "assert": {
+        "status": 200
+      }
+    },
+    {
+      "id": "G17",
+      "capability": "②知识库工程化",
+      "title": "登记一条 draft 知识条目（不立即生效）",
+      "method": "POST",
+      "path": "/kb/entries",
+      "json": {
+        "source": "退款与售后.md#退款到账时间",
+        "topic": "时效口径",
+        "status": "draft",
+        "priority": 5,
+        "change_note": "面试演示临时登记",
+        "actor": "interview"
+      },
+      "assert": {
+        "status": 200,
+        "json": {
+          "ok": true
+        }
+      }
+    },
+    {
+      "id": "G18",
+      "capability": "②知识库工程化",
+      "title": "查看 KB 冲突检测与策略过滤预览",
+      "method": "GET",
+      "path": "/kb/conflicts",
+      "assert": {
+        "status": 200
+      }
+    },
+    {
+      "id": "G19",
+      "capability": "②知识库工程化",
+      "title": "发布条目并检查审核流水",
+      "method": "POST",
+      "path": "/kb/publish",
+      "json": {
+        "source": "退款与售后.md#退款到账时间",
+        "actor": "interview"
+      },
+      "assert": {
+        "status": 200,
+        "json": {
+          "ok": true
+        }
+      }
+    },
+    {
+      "id": "G20",
+      "capability": "②知识库工程化",
+      "title": "重建索引并清理临时登记",
+      "method": "POST",
+      "path": "/kb/reindex",
+      "json": {
+        "apply_policy": true
+      },
+      "assert": {
+        "status": 200
+      }
+    },
+    {
+      "id": "G21",
+      "capability": "⑤PG/Redis 与⑥成本",
+      "title": "核对真实存储/缓存/限流与成本路由形态",
+      "method": "GET",
+      "path": "/health",
+      "assert": {
+        "status": 200,
+        "json_path": [
+          "storage",
+          "cache",
+          "rate_limit",
+          "cost_routing",
+          "build",
+          "kb"
+        ]
+      }
+    },
+    {
+      "id": "G22",
+      "capability": "⑥成本分级与 ROI",
+      "title": "查看成本统计与档位分布",
+      "method": "GET",
+      "path": "/cost/stats",
+      "assert": {
+        "status": 200
+      }
+    },
+    {
+      "id": "G23",
+      "capability": "⑥成本分级与 ROI",
+      "title": "查看 always-standard 基线对比与 ROI",
+      "method": "GET",
+      "path": "/cost/roi",
+      "assert": {
+        "status": 200
+      }
+    },
+    {
+      "id": "G24",
+      "capability": "⑦安全合规",
+      "title": "执行 9 项合规自检",
+      "method": "GET",
+      "path": "/compliance/check",
+      "assert": {
+        "status": 200,
+        "json_path": [
+          "items"
+        ]
+      }
+    },
+    {
+      "id": "G25",
+      "capability": "⑦安全合规",
+      "title": "校验审计哈希链完整性",
+      "method": "GET",
+      "path": "/compliance/audit-verify",
+      "assert": {
+        "status": 200
+      }
+    },
+    {
+      "id": "G26",
+      "capability": "⑦安全合规",
+      "title": "查询脱敏审计流水",
+      "method": "GET",
+      "path": "/audit/events",
+      "assert": {
+        "status": 200,
+        "json_path": [
+          "events"
+        ]
+      }
+    },
+    {
+      "id": "G27",
+      "capability": "⑦安全合规",
+      "title": "留存清理（dry_run 不删数据）",
+      "method": "POST",
+      "path": "/compliance/purge",
+      "json": {
+        "dry_run": true
+      },
+      "assert": {
+        "status": 200
+      }
+    },
+    {
+      "id": "G28",
+      "capability": "⑧灰度回滚 A/B",
+      "title": "创建灰度实验（control 50 / treatment 50）",
+      "method": "POST",
+      "path": "/experiments",
+      "json": {
+        "name": "${EXP}",
+        "variants": [
+          {
+            "name": "control",
+            "weight": 50,
+            "tier_mode": "balanced",
+            "prompt_version": "builtin"
+          },
+          {
+            "name": "treatment",
+            "weight": 50,
+            "tier_mode": "aggressive",
+            "prompt_version": "builtin"
+          }
+        ],
+        "baseline_variant": "control",
+        "primary_metric": "adopted_rate",
+        "traffic_pct": 0
+      },
+      "assert": {
+        "status": 200
+      },
+      "as": "body"
+    },
+    {
+      "id": "G29",
+      "capability": "⑧灰度回滚 A/B",
+      "title": "启动 20% 灰度并调整到 50%",
+      "method": "POST",
+      "path": "/experiments/${EXP}/start",
+      "json": {
+        "traffic_pct": 20
+      },
+      "assert": {
+        "status": 200
+      }
+    },
+    {
+      "id": "G30",
+      "capability": "⑧灰度回滚 A/B",
+      "title": "护栏核对并人工回滚",
+      "method": "POST",
+      "path": "/experiments/${EXP}/guardrail-check",
+      "json": {
+        "auto_rollback": false
+      },
+      "assert": {
+        "status": 200
+      }
+    },
+    {
+      "id": "G31",
+      "capability": "⑧灰度回滚 A/B",
+      "title": "执行一键回滚并核对实验报告",
+      "method": "POST",
+      "path": "/experiments/${EXP}/rollback",
+      "json": {
+        "reason": "面试演示回滚"
+      },
+      "assert": {
+        "status": 200
+      }
+    },
+    {
+      "id": "G32",
+      "capability": "⑨Prompt 版本管理",
+      "title": "查看 Prompt 注册表与解析实况",
+      "method": "GET",
+      "path": "/prompts",
+      "assert": {
+        "status": 200
+      }
+    },
+    {
+      "id": "G33",
+      "capability": "⑨Prompt 版本管理",
+      "title": "登记带必要锚点的新版本",
+      "method": "POST",
+      "path": "/prompts/versions",
+      "json": {
+        "name": "classify",
+        "version": "${PV}",
+        "content": "你是工单分诊器。候选分类：{categories}。只输出 JSON，不要解释。",
+        "changelog": "面试演示版本"
+      },
+      "assert": {
+        "status": 200
+      },
+      "as": "body"
+    },
+    {
+      "id": "G34",
+      "capability": "⑨Prompt 版本管理",
+      "title": "激活新版本并核对激活历史",
+      "method": "POST",
+      "path": "/prompts/versions/classify/${PV}/activate",
+      "json": {},
+      "assert": {
+        "status": 200
+      }
+    },
+    {
+      "id": "G35",
+      "capability": "⑨Prompt 版本管理",
+      "title": "回滚到上一个生效版本",
+      "method": "POST",
+      "path": "/prompts/rollback",
+      "json": {
+        "name": "classify"
+      },
+      "assert": {
+        "status": 200
+      }
+    },
+    {
+      "id": "G36",
+      "capability": "⑩监控告警",
+      "title": "拉取 Prometheus 指标文本",
+      "method": "GET",
+      "path": "/metrics",
+      "assert": {
+        "status": 200,
+        "contains": "tickemate_"
+      }
+    },
+    {
+      "id": "G37",
+      "capability": "⑩监控告警",
+      "title": "核对监控与实验/Prompt 实况字段",
+      "method": "GET",
+      "path": "/health",
+      "assert": {
+        "status": 200,
+        "json_path": [
+          "experiment",
+          "prompt_registry",
+          "fallbacks"
+        ]
+      }
+    }
+  ]
+}
