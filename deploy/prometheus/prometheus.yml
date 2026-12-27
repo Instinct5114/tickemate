@@ -1,0 +1,25 @@
+# Prometheus 抓取配置（第⑩项）
+# /metrics 是第⑦项明确放行的公开端点，无需 API Key；若把 /metrics 从
+# PUBLIC_PATHS 移除，必须在这里补 bearer_token / basic_auth，否则抓取 401。
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    monitor: tickemate
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  - job_name: tickemate
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["api:8000"]
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

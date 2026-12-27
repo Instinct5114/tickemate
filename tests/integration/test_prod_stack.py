@@ -331,3 +331,34 @@ def test_prompt_registry_in_real_postgres():
             conn.execute("DELETE FROM prompt_versions WHERE version=?", (ver,))
             conn.execute("DELETE FROM prompt_activation_log WHERE version=?", (ver,))
             conn.execute("DELETE FROM experiments WHERE name=?", (exp_name,))
+
+
+@pytest.mark.integration
+def test_monitoring_metrics_in_real_postgres():
+    """第⑩项：真实 PG 下 /metrics 格式、规则指标完整性与合规/审计 gauge 一致。"""
+    from pathlib import Path
+    import re
+    import yaml
+    from src import metrics, audit, compliance
+
+    root = Path(__file__).resolve().parents[2]
+    text = metrics.render()
+    helps = {ln.split()[2] for ln in text.splitlines() if ln.startswith("# HELP ")}
+    types = {ln.split()[2] for ln in text.splitlines() if ln.startswith("# TYPE ")}
+    assert helps == types and len(helps) >= 20
+    for line in text.splitlines():
+        if line.startswith("#") or not line.strip():
+            continue
+        assert re.match(r"^[a-zA-Z_:][a-zA-Z0-9_:]*(\{.*\})?\s+[-+0-9.eE]+$", line), line
+
+    alerts = yaml.safe_load((root / "deploy/prometheus/alerts.yml").read_text(encoding="utf-8"))
+    for rule in (r for g in alerts["groups"] for r in g["rules"]):
+        refs = set(re.findall(r"\btickemate_[a-z0-9_]+\b", rule["expr"]))
+        assert refs <= helps, f"{rule['alert']}: {refs - helps}"
+
+    chk = compliance.compliance_check()
+    chain = audit.verify_chain()
+    snap = metrics.snapshot()
+    assert snap["tickemate_compliance_check_failed"] == chk["summary"]["failed"]
+    assert snap["tickemate_audit_chain_broken"] == (
+        len(chain.get("tampered", [])) + len(chain.get("chain_breaks", [])))

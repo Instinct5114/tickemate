@@ -1,0 +1,102 @@
+# 告警规则（第⑩项）：每条 expr 只引用 /metrics 真实暴露的指标或 Prometheus 自带 up。
+# annotation.runbook 写清"看到了该做什么"，避免配了规则没人会处置。
+groups:
+  - name: tickemate-availability
+    rules:
+      - alert: TickemateServiceDown
+        expr: up{job="tickemate"} == 0
+        for: 2m
+        labels: {severity: critical, team: platform}
+        annotations:
+          summary: "API 实例不可达（{{ $labels.instance }}）"
+          description: "Prometheus 连续 2 分钟抓不到 /metrics，服务可能已退出或网络不通。"
+          runbook: "docker compose ps 看 api 状态；docker compose logs --tail=100 api；确认 /health 与 8000 端口。"
+
+      - alert: TickemateHighHTTPErrorRate
+        expr: |
+          sum(rate(tickemate_http_requests_total{status=~"5.."}[5m]))
+            / clamp_min(sum(rate(tickemate_http_requests_total[5m])), 0.001) > 0.05
+        for: 10m
+        labels: {severity: warning, team: platform}
+        annotations:
+          summary: "5xx 占比超过 5%"
+          description: "按 /metrics 的 status 标签统计，10 分钟内 5xx 请求占比 > 5%。"
+          runbook: "查 logs/app.jsonl 的 error 级记录与 /health 的 fallbacks；定位异常端点后回滚最近一次发布。"
+
+  - name: tickemate-quality
+    rules:
+      - alert: TickemateHighHandoffRate
+        expr: tickemate_handoff_rate > 0.4
+        for: 10m
+        labels: {severity: warning, team: agent}
+        annotations:
+          summary: "转人工率超过 40%"
+          description: "tickemate_handoff_rate 为最近 10 分钟滑动窗口（最多 500 单），窗口无样本时回退累计推导，抓取时刷新。"
+          runbook: "查 /hard-cases 与 /decisions 的 handoff_reason_code；多半是知识库覆盖不足或置信度阈值过高，补 KB 条目后回归评测。"
+
+      - alert: TickemateLLMDegradation
+        expr: increase(tickemate_fallback_total[15m]) > 5
+        for: 5m
+        labels: {severity: warning, team: agent}
+        annotations:
+          summary: "15 分钟内降级/异常超过 5 次"
+          description: "warning/error 级日志同步计入 tickemate_fallback_total，含 LLM 超时降级、检索降级、护栏检查失败等。"
+          runbook: "/health 的 fallbacks 看具体类别；LLM 超时检查 LLM_TIMEOUT/额度，检索降级检查 EMBEDDING_API_KEY。"
+
+      - alert: TickemateCostSpike
+        expr: increase(tickemate_estimated_cost_cny_total[1h]) > 5
+        for: 10m
+        labels: {severity: warning, team: platform}
+        annotations:
+          summary: "估算 LLM 费用 1 小时超过 ¥5"
+          description: "按 /cost/stats 的单价表估算，标签为 stage/model；阈值可按实际预算调整。"
+          runbook: "查 /cost/stats 与 /cost/roi 看是哪档位/阶段烧钱；必要时把 COST_ROUTING_MODE 调为 always_rule 或检查是否有循环打回。"
+
+  - name: tickemate-security
+    rules:
+      - alert: TickemateAuthFailureSpike
+        expr: rate(tickemate_auth_failed_total[5m]) > 0.2
+        for: 5m
+        labels: {severity: warning, team: security}
+        annotations:
+          summary: "鉴权失败速率异常（疑似撞 key）"
+          description: "中间件在 401 时计入 tickemate_auth_failed_total，只记次数不记 key 明文。"
+          runbook: "/audit/events?action=auth.denied 看 actor 指纹与 ip_hash；必要时轮换 API_KEYS 并收紧 CORS。"
+
+      - alert: TickemateRateLimitSpike
+        expr: rate(tickemate_rate_limited_total[5m]) > 1
+        for: 5m
+        labels: {severity: warning, team: security}
+        annotations:
+          summary: "限流拒绝速率异常"
+          description: "429 计入 tickemate_rate_limited_total，Redis 后端表示跨实例共享配额被打满。"
+          runbook: "确认是否误压测；如为正常流量，调 RATE_LIMIT_QPM / RATE_LIMIT_DAY，并检查单客户端指纹分布。"
+
+      - alert: TickemateAuditChainBroken
+        expr: tickemate_audit_chain_broken > 0
+        for: 1m
+        labels: {severity: critical, team: security}
+        annotations:
+          summary: "审计哈希链出现篡改或断链"
+          description: "gauge 反映最近一次 /compliance/audit-verify 结果（tampered + chain_breaks）。"
+          runbook: "立即查 /compliance/audit-verify 的 tampered/chain_breaks 行号，核对 /audit/events 与数据库直写；应用层哈希链非 WORM，需结合备份与访问日志取证。"
+
+      - alert: TickemateComplianceCheckFailed
+        expr: tickemate_compliance_check_failed > 0
+        for: 5m
+        labels: {severity: critical, team: security}
+        annotations:
+          summary: "合规自检存在失败项"
+          description: "gauge 反映最近一次 /compliance/check 的 summary.failed。"
+          runbook: "GET /compliance/check 看每项的 detail 与 fix，按修复动作逐项处理；鉴权/白名单/CORS 类失败应暂停对外服务。"
+
+  - name: tickemate-experiments
+    rules:
+      - alert: TickemateGuardrailAutoRollback
+        expr: increase(tickemate_guardrail_rollback_total[15m]) > 0
+        for: 0m
+        labels: {severity: critical, team: agent}
+        annotations:
+          summary: "实验护栏触发自动回滚"
+          description: "第⑧项护栏越界时自动回滚并计入该 counter，标签为 experiment。"
+          runbook: "GET /experiments/{name}/report 看 breaches 与指标；确认变体问题后修复配置或归档实验，不要直接重新放量。"

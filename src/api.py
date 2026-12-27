@@ -117,6 +117,10 @@ async def _count_and_audit(request: Request, call_next):
     metric_inc("tickemate_http_requests_total",
                {"path": path, "status": response.status_code})
     status = response.status_code
+    if status == 401:
+        metric_inc("tickemate_auth_failed_total")
+    elif status == 429:
+        metric_inc("tickemate_rate_limited_total")
     if path in ("/metrics", "/health", "/") and status < 400:
         return response
     target = _audit_target(request)
@@ -575,8 +579,12 @@ def compliance_check_api() -> dict:
 
 @app.get("/compliance/audit-verify")
 def compliance_audit_verify() -> dict:
-    """校验审计哈希链，返回篡改行与断链位置。"""
-    return audit.verify_chain()
+    """校验审计哈希链，返回篡改行与断链位置；同步刷新告警 gauge。"""
+    chain = audit.verify_chain()
+    from .metrics import set_gauge
+    set_gauge("tickemate_audit_chain_broken",
+              len(chain.get("tampered", [])) + len(chain.get("chain_breaks", [])))
+    return chain
 
 
 @app.get("/audit/events")

@@ -431,6 +431,38 @@ python scripts\verify_prompt_registry.py
 
 另有 `GET /prompts`（清单+生效实况）、`/prompts/resolve?override_version=v2`（覆盖是否命中，不返回正文）、`/prompts/history`、`GET|POST /prompts/versions/{name}/{version}[/activate|/archive]`；`/health` 的 `prompt_registry` 字段披露登记数/激活数/当前生效版本与指纹，演示页显示「Prompt：版本」徽标。
 
+### 监控告警（第⑩项）
+
+零应用内新依赖：保留手写 `/metrics` exposition，叠加 Prometheus + Alertmanager + Grafana 配置与 10 条可处置告警规则：
+
+| 能力 | 实现 |
+|---|---|
+| 指标覆盖 | 20 个指标：HTTP/工单/审核/LLM/缓存/成本路由/token/费用/灰度/Prompt 版本/转人工率滑动窗口/鉴权失败/限流/降级/护栏回滚/审计链/合规自检 |
+| 指标卫生 | 标签值按 Prometheus 规范转义（路由模板含 `{}` 不会破坏 exposition）；无样本指标也输出 HELP/TYPE 声明；低基数告警指标给零初值，成本类不设伪初值 |
+| 告警规则 | `deploy/prometheus/alerts.yml` 10 条规则覆盖可用性、质量（转人工率/降级/成本）、安全（撞 key/限流/审计断链/合规失败）、灰度护栏回滚；每条带 `severity` 与 `runbook` |
+| 告警投递 | `deploy/alertmanager/alertmanager.yml` + `alertmanager-webhook` 真实接收服务，落盘 `alertwebhookdata` 卷，不静默丢弃；接企微/钉钉/邮件替换 receiver 即可 |
+| 可视化 | `deploy/grafana/dashboards/tickemate.json` 10 个面板，数据源自动 provisioning |
+| 自测 | `tests/test_monitoring.py` 静态校验规则/面板引用的指标 100% 已暴露；`scripts/verify_monitoring.py` 真实双实例触发 401/429/降级/护栏回滚并检查 gauge，再用 `promtool check rules` 校验 PromQL |
+
+```bat
+:: 叠加监控栈（生产/开发 compose 均可叠加，不改动 api/ui 定义）
+docker compose -f docker-compose.yml -f docker-compose.monitoring.yml up -d
+:: Prometheus http://127.0.0.1:9090  Alertmanager :9093  Grafana :3000（admin / tickemate-admin）
+
+:: 一键双实例真实 PG/Redis 监控联调（含 promtool 规则校验）
+set DATABASE_URL=postgresql://tickemate:tickemate@127.0.0.1:5432/tickemate
+set REDIS_URL=redis://127.0.0.1:6379/0
+set DB_BACKEND=postgres
+set CACHE_BACKEND=redis
+set RATE_LIMIT_BACKEND=redis
+set CHECKPOINTER=postgres
+python scripts\verify_monitoring.py
+```
+
+`/metrics` 是第⑦项放行的公开端点，Prometheus 直抓无需 API Key；若从 `PUBLIC_PATHS` 移除，须在 `deploy/prometheus/prometheus.yml` 补鉴权配置。
+
+已知边界：转人工率取最近 10 分钟 / 最多 500 单滑动窗口（窗口无样本时回退累计推导）；审计链与合规 gauge 由 `/compliance/audit-verify`、`/compliance/check` 被访问时刷新，非每笔写入实时计算；应用层哈希链非 WORM 存储（沿用第⑦项边界）。
+
 ---
 
 ## 可观测性

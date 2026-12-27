@@ -210,6 +210,8 @@ def compliance_check() -> dict:
     passed = sum(1 for x in items if x["status"] == "pass")
     failed = sum(1 for x in items if x["status"] == "fail")
     skipped = sum(1 for x in items if x["status"] == "skipped")
+    from .metrics import set_gauge
+    set_gauge("tickemate_compliance_check_failed", failed)
     return {
         "ok": failed == 0,
         "mode": "prod" if prod_active else "dev",

@@ -1,0 +1,75 @@
+# 监控告警栈（第⑩项，override 文件，与基础 compose 叠加使用）
+#
+#   docker compose -f docker-compose.yml -f docker-compose.monitoring.yml up -d
+#   Prometheus  http://127.0.0.1:9090   （告警规则 /alerts、抓取目标 /targets）
+#   Alertmanager http://127.0.0.1:9093
+#   Grafana     http://127.0.0.1:3000   （默认 admin / ${GRAFANA_PASSWORD:-tickemate-admin}）
+#
+# 与 dev override 可三文件叠加（dev 负责源码热重载，本文件只加监控侧容器），
+# 不修改基础 compose 的 api/ui 定义，生产镜像与开发同步两条路径都不受影响。
+#
+# 注意：/metrics 是第⑦项放行的公开端点，Prometheus 直抓无需 key；
+# 若从 PUBLIC_PATHS 移除 /metrics，须在 deploy/prometheus/prometheus.yml 补鉴权配置。
+
+services:
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-lifecycle
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - promdata:/prometheus
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    depends_on:
+      - api
+    restart: unless-stopped
+
+  alertmanager-webhook:
+    image: python:3.11-alpine
+    command: ["python", "/app/webhook_receiver.py"]
+    environment:
+      ALERT_LOG_PATH: /alertmanager/webhook.log
+      ALERT_WEBHOOK_PORT: "9095"
+    volumes:
+      - ./deploy/alertmanager/webhook_receiver.py:/app/webhook_receiver.py:ro
+      - alertwebhookdata:/alertmanager
+    restart: unless-stopped
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      - ./deploy/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    ports:
+      - "${ALERTMANAGER_PORT:-9093}:9093"
+    depends_on:
+      - alertmanager-webhook
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-tickemate-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./deploy/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./deploy/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafanadata:/var/lib/grafana
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+volumes:
+  promdata:
+  grafanadata:
+  alertwebhookdata:

@@ -43,6 +43,9 @@ def log(level: str, message: str, **fields: Any) -> None:
     if level.lower() in ("warning", "error"):
         with _lock:
             fallback_counts()[f"{level.lower()}:{message}"] += 1
+        # 第⑩项：降级/异常同步进 Prometheus，告警规则才有真实数据源
+        from .metrics import inc
+        inc("tickemate_fallback_total", {"level": level.lower()})
 
 
 _FALLBACK_COUNTS: Counter | None = None

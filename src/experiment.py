@@ -460,6 +460,8 @@ def guardrail_check(name: str, auto_rollback: bool = True) -> dict:
         try:
             rollback_experiment(name, reason="护栏触发自动回滚：" + "；".join(breaches),
                                 actor="system:guardrail", auto=True)
+            from .metrics import inc as _inc
+            _inc("tickemate_guardrail_rollback_total", {"experiment": name})
             rolled_back = True
         except Exception as e:  # noqa: BLE001 - 回滚失败必须告警
             log("error", "实验护栏自动回滚失败", experiment=name, error=str(e))

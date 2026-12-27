@@ -1,0 +1,110 @@
+{
+  "uid": "tickemate-overview",
+  "title": "Tickemate · Agent 全链路监控",
+  "description": "第⑩项：请求、质量、成本、灰度/Prompt 版本与安全合规信号；数据源为 compose 内 Prometheus。",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "timezone": "browser",
+  "refresh": "30s",
+  "time": {"from": "now-6h", "to": "now"},
+  "templating": {"list": []},
+  "annotations": {"list": []},
+  "panels": [
+    {
+      "id": 1, "type": "timeseries", "title": "HTTP 请求速率（按状态码）",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{"refId": "A", "expr": "sum by (status) (rate(tickemate_http_requests_total[5m]))", "legendFormat": "{{status}}"}],
+      "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": []}
+    },
+    {
+      "id": 2, "type": "timeseries", "title": "工单处理速率与转人工率",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"refId": "A", "expr": "sum(rate(tickemate_tickets_total[5m]))", "legendFormat": "工单/s"},
+        {"refId": "B", "expr": "tickemate_handoff_rate", "legendFormat": "转人工率"}
+      ],
+      "fieldConfig": {
+        "defaults": {"unit": "reqps", "custom": {"axisPlacement": "auto"}},
+        "overrides": [
+          {"matcher": {"id": "byRefId", "options": "B"},
+           "properties": [{"id": "unit", "value": "percentunit"},
+                          {"id": "custom.axisPlacement", "value": "right"}]}
+        ]
+      }
+    },
+    {
+      "id": 3, "type": "stat", "title": "当前转人工率",
+      "gridPos": {"h": 6, "w": 6, "x": 0, "y": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{"refId": "A", "expr": "tickemate_handoff_rate"}],
+      "fieldConfig": {"defaults": {"unit": "percentunit", "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "orange", "value": 0.3}, {"color": "red", "value": 0.4}]}}, "overrides": []}
+    },
+    {
+      "id": 4, "type": "timeseries", "title": "成本路由档位分布",
+      "gridPos": {"h": 6, "w": 6, "x": 6, "y": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{"refId": "A", "expr": "sum by (tier) (rate(tickemate_cost_route_total[5m]))", "legendFormat": "{{tier}}"}],
+      "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": []}
+    },
+    {
+      "id": 5, "type": "stat", "title": "估算费用（近 1 小时，元）",
+      "gridPos": {"h": 6, "w": 6, "x": 12, "y": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{"refId": "A", "expr": "sum(increase(tickemate_estimated_cost_cny_total[1h]))"}],
+      "fieldConfig": {"defaults": {"unit": "currencyCNY", "decimals": 4}, "overrides": []}
+    },
+    {
+      "id": 6, "type": "stat", "title": "成本节省率（ROI 基线）",
+      "gridPos": {"h": 6, "w": 6, "x": 18, "y": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{"refId": "A", "expr": "tickemate_cost_saving_rate"}],
+      "fieldConfig": {"defaults": {"unit": "percentunit"}, "overrides": []}
+    },
+    {
+      "id": 7, "type": "timeseries", "title": "LLM 调用与降级/异常",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 14},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"refId": "A", "expr": "sum by (stage) (rate(tickemate_llm_calls_total[5m]))", "legendFormat": "调用 {{stage}}"},
+        {"refId": "B", "expr": "sum by (level) (rate(tickemate_fallback_total[5m]))", "legendFormat": "降级 {{level}}"}
+      ],
+      "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": []}
+    },
+    {
+      "id": 8, "type": "timeseries", "title": "灰度分流与 Prompt 版本",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 14},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"refId": "A", "expr": "sum by (variant) (rate(tickemate_experiment_assign_total[5m]))", "legendFormat": "实验 {{variant}}"},
+        {"refId": "B", "expr": "sum by (prompt_version) (rate(tickemate_prompt_version_applied_total[5m]))", "legendFormat": "Prompt {{prompt_version}}"}
+      ],
+      "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": []}
+    },
+    {
+      "id": 9, "type": "timeseries", "title": "安全与合规信号",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 22},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"refId": "A", "expr": "rate(tickemate_auth_failed_total[5m])", "legendFormat": "鉴权失败"},
+        {"refId": "B", "expr": "rate(tickemate_rate_limited_total[5m])", "legendFormat": "限流拒绝"},
+        {"refId": "C", "expr": "tickemate_audit_chain_broken", "legendFormat": "审计链异常"},
+        {"refId": "D", "expr": "tickemate_compliance_check_failed", "legendFormat": "合规自检失败项"}
+      ],
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}
+    },
+    {
+      "id": 10, "type": "timeseries", "title": "护栏自动回滚与实例存活",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 22},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [
+        {"refId": "A", "expr": "increase(tickemate_guardrail_rollback_total[15m])", "legendFormat": "自动回滚"},
+        {"refId": "B", "expr": "up{job=\"tickemate\"}", "legendFormat": "实例 {{instance}}"},
+        {"refId": "C", "expr": "tickemate_uptime_seconds", "legendFormat": "运行时长"}
+      ],
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}
+    }
+  ]
+}

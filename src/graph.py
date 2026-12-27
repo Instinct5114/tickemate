@@ -281,6 +281,8 @@ def run_ticket(
     # 第⑨项：一次解析三个模板的生效正文；实验变体的 prompt_version 在此真正生效，
     # 不再只是写进 decisions 的标签。节点只读 state，不各自查库。
     prompt_bundle = prompt_mod.resolve_all((assignment or {}).get("prompt_version", ""))
+    metric_inc("tickemate_prompt_version_applied_total",
+               {"prompt_version": prompt_bundle["prompt_version"]})
 
     # 1) 取历史：显式传入优先，否则从 checkpointer 恢复
     prior = history
@@ -349,6 +351,8 @@ def run_ticket(
         "expert": result.get("assigned_expert", "unknown"),
         "need_human": str(bool(result.get("need_human"))).lower(),
     })
+    from .metrics import record_ticket_outcome
+    record_ticket_outcome(bool(result.get("need_human")))
 
     usage = [u for u in (result.get("cost_usage") or []) if isinstance(u, dict)]
     cost_tier = result.get("cost_tier") or ("standard" if usage else "rule")
