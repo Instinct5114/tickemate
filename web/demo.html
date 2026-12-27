@@ -3,456 +3,1013 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Tickemate · 智能工单处理 Agent</title>
+<title>Tickemate · 智能工单 Agent 控制台</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232563eb'/%3E%3Ctext x='32' y='45' font-size='38' font-weight='bold' text-anchor='middle' fill='white' font-family='sans-serif'%3ET%3C/text%3E%3C/svg%3E">
 <style>
-  :root{
-    --bg:#f5f7fa; --card:#ffffff; --ink:#1f2733; --sub:#6b7684;
-    --line:#e6eaf0; --brand:#1f883d; --brand2:#2ea043;
-    --blue:#0969da; --amber:#bf8700; --red:#cf222e; --shadow:0 1px 3px rgba(16,24,40,.06),0 8px 24px rgba(16,24,40,.05);
-  }
-  *{box-sizing:border-box;margin:0;padding:0}
-  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--ink);line-height:1.6;-webkit-font-smoothing:antialiased}
-  .wrap{max-width:1120px;margin:0 auto;padding:32px 20px 64px}
-  header{display:flex;align-items:center;gap:14px;margin-bottom:8px}
-  .logo{width:44px;height:44px;border-radius:12px;background:linear-gradient(135deg,var(--brand),var(--brand2));display:flex;align-items:center;justify-content:center;color:#fff;font-size:22px;font-weight:800;box-shadow:var(--shadow)}
-  h1{font-size:24px;font-weight:750;letter-spacing:-.3px}
-  .tagline{color:var(--sub);font-size:14px;margin-top:2px}
-  .chips{display:flex;flex-wrap:wrap;gap:7px;margin:18px 0 26px}
-  .chip{background:#fff;border:1px solid var(--line);border-radius:999px;padding:5px 12px;font-size:12px;color:var(--sub);font-weight:600}
-  .chip b{color:var(--ink)}
-  .grid{display:grid;grid-template-columns:400px 1fr;gap:20px;align-items:start}
-  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);overflow:hidden}
-  .card h2{font-size:14px;font-weight:700;padding:15px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:8px}
-  .card h2 .n{width:20px;height:20px;border-radius:6px;background:var(--brand);color:#fff;font-size:11px;display:flex;align-items:center;justify-content:center;font-weight:700}
-  .card .body{padding:18px}
-  label{display:block;font-size:12px;font-weight:700;color:var(--sub);margin:0 0 6px}
-  input,textarea{width:100%;border:1px solid var(--line);border-radius:9px;padding:10px 12px;font-size:13px;font-family:inherit;color:var(--ink);background:#fff;transition:border-color .15s}
-  input:focus,textarea:focus{outline:none;border-color:var(--brand2);box-shadow:0 0 0 3px rgba(46,160,67,.12)}
-  textarea{resize:vertical;min-height:96px;margin-bottom:14px}
-  .row{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:14px}
-  .examples{margin:4px 0 16px}
-  .examples span{font-size:12px;color:var(--sub);font-weight:600}
-  .ex-btns{display:flex;flex-wrap:wrap;gap:7px;margin-top:8px}
-  .ex-btn{background:#f0f6f2;border:1px solid #d6e8dc;color:var(--brand);border-radius:8px;padding:6px 10px;font-size:12px;cursor:pointer;font-weight:600;transition:.15s}
-  .ex-btn:hover{background:#e3f1e8}
-  button.primary{width:100%;background:var(--brand);color:#fff;border:none;border-radius:10px;padding:12px;font-size:14px;font-weight:700;cursor:pointer;transition:.15s}
-  button.primary:hover{background:var(--brand2)}
-  button.primary:disabled{opacity:.6;cursor:wait}
-  .empty{color:var(--sub);font-size:13px;text-align:center;padding:48px 20px}
-  .empty .big{font-size:34px;margin-bottom:10px;opacity:.5}
-  .result{display:none}
-  .result.show{display:block}
-  .badge{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:4px 11px;font-size:12px;font-weight:700}
-  .badge.green{background:#e6f4ea;color:var(--brand)}
-  .badge.amber{background:#fff4d6;color:var(--amber)}
-  .badge.blue{background:#e8f0fe;color:#1a56b8}
-  /* ---- 多 Agent 协作链路 ---- */
-  .agentflow{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:10px}
-  .anode{background:#eef3ff;border:1px solid #d3e0ff;color:#1a3f8f;border-radius:8px;
-    padding:6px 11px;font-size:12.5px;font-weight:700}
-  .anode.active{background:#1a56b8;border-color:#1a56b8;color:#fff}
-  .arrow{color:var(--sub);font-size:12px}
-  .rvrow{font-size:12.5px;padding:7px 11px;border-radius:8px;margin-bottom:6px;border:1px solid}
-  .rvrow.ok{background:#f0fbf3;border-color:#d6efdd;color:#1a2b20}
-  .rvrow.bad{background:#fff8ec;border-color:#ffe1a8;color:#6b4a00}
-  .headline{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px}
-  .conf{font-size:12px;color:var(--sub)}
-  .conf b{color:var(--ink);font-size:14px}
-  .sec{margin-bottom:16px}
-  .sec h3{font-size:12px;font-weight:700;color:var(--sub);text-transform:uppercase;letter-spacing:.5px;margin-bottom:8px;display:flex;align-items:center;gap:6px}
-  .draft{background:#f0fbf3;border:1px solid #d6efdd;border-radius:10px;padding:14px 16px;font-size:13.5px;color:#1a2b20;white-space:pre-wrap}
-  .kv{display:grid;grid-template-columns:96px 1fr;gap:6px 12px;font-size:13px}
-  .kv .k{color:var(--sub);font-weight:600}
-  .kv .v{color:var(--ink)}
-  .trace{list-style:none;border-left:2px solid var(--line);margin-left:6px;padding-left:18px}
-  .trace li{position:relative;font-size:12.5px;color:var(--ink);padding:4px 0}
-  .trace li::before{content:"";position:absolute;left:-25px;top:10px;width:9px;height:9px;border-radius:50%;background:var(--brand2);border:2px solid #fff;box-shadow:0 0 0 1px var(--brand2)}
-  .kb{background:#f6f8fb;border:1px solid var(--line);border-radius:9px;padding:11px 13px;font-size:12.5px;margin-bottom:8px}
-  .kb .src{color:var(--blue);font-weight:700;font-size:11px;margin-bottom:4px}
-  .kb .sc{float:right;color:var(--sub);font-size:11px}
-  .err{background:#fff0f0;border:1px solid #ffd0d0;color:var(--red);border-radius:9px;padding:12px 14px;font-size:13px}
-  .foot{text-align:center;color:var(--sub);font-size:12px;margin-top:28px}
-  .spin{display:inline-block;width:14px;height:14px;border:2px solid rgba(255,255,255,.4);border-top-color:#fff;border-radius:50%;animation:sp .7s linear infinite;vertical-align:-2px;margin-right:7px}
-  @keyframes sp{to{transform:rotate(360deg)}}
-  @media(max-width:860px){.grid{grid-template-columns:1fr}}
-  /* ---- 视角切换 ---- */
-  .tabs{display:flex;gap:8px;margin:0 0 20px}
-  .tab{border:1px solid var(--line);background:#fff;color:var(--sub);border-radius:10px;padding:9px 18px;font-size:13px;font-weight:700;cursor:pointer;transition:.15s}
-  .tab.active{background:var(--brand);border-color:var(--brand);color:#fff}
-  .view{display:none}
-  .view.show{display:block}
-  /* ---- 用户视角：聊天窗口 ---- */
-  .chat-card{max-width:640px;margin:0 auto}
-  .chat-head{background:linear-gradient(135deg,var(--brand),var(--brand2));color:#fff;padding:16px 20px;display:flex;align-items:center;gap:12px}
-  .chat-head .ava{width:38px;height:38px;border-radius:50%;background:rgba(255,255,255,.25);display:flex;align-items:center;justify-content:center;font-size:18px}
-  .chat-head .t{font-size:15px;font-weight:700}
-  .chat-head .s{font-size:11px;opacity:.85;margin-top:2px}
-  .chat-body{padding:20px;min-height:300px;display:flex;flex-direction:column;gap:12px;background:var(--bg,#f7f8fa)}
-  .bubble{max-width:82%;padding:11px 14px;border-radius:14px;font-size:13.5px;white-space:pre-wrap;word-break:break-word}
-  .bubble.me{align-self:flex-end;background:#d3ecd9;border-bottom-right-radius:4px;color:#17291d}
-  .bubble.bot{align-self:flex-start;background:#fff;border:1px solid var(--line);border-bottom-left-radius:4px}
-  .bubble.bot.typing{display:flex;gap:5px;align-items:center;padding:14px 16px}
-  .dot{width:7px;height:7px;border-radius:50%;background:#b6bec9;animation:bl 1.2s infinite}
-  .dot:nth-child(2){animation-delay:.2s}
-  .dot:nth-child(3){animation-delay:.4s}
-  @keyframes bl{0%,60%,100%{opacity:.3}30%{opacity:1}}
-  .chat-input{display:flex;gap:10px;padding:14px;border-top:1px solid var(--line);background:#fff}
-  .chat-input input{flex:1}
-  .chat-input button{background:var(--brand);color:#fff;border:none;border-radius:9px;padding:0 20px;font-size:13px;font-weight:700;cursor:pointer}
-  .chat-input button:disabled{opacity:.6}
-  .notice{align-self:center;background:#fff4d6;color:var(--amber);font-size:12px;border-radius:9px;padding:7px 14px;max-width:85%}
+:root{
+  --navy:#0d1526; --navy2:#162238; --navy-line:#1e2c45; --navy-text:#cbd5e1; --navy-muted:#7b8ca8;
+  --canvas:#f5f7fa; --card:#fff; --ink:#0f172a; --ink2:#334155; --muted:#64748b;
+  --line:#e6eaf1; --line2:#eff2f6; --line3:#d7dee8;
+  --brand:#2563eb; --brand-dark:#1d4ed8; --brand-soft:#eff6ff;
+  --ok:#0d9668; --ok-soft:#eafaf3; --warn:#c27803; --warn-soft:#fff8e8;
+  --danger:#d92d20; --danger-soft:#fef3f2; --violet:#6941c6; --violet-soft:#f4f3ff;
+  --r:10px; --shadow:0 1px 2px rgba(16,24,40,.03),0 2px 8px rgba(16,24,40,.03);
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  background:var(--canvas);color:var(--ink);font-size:13.5px;line-height:1.55;-webkit-font-smoothing:antialiased}
+button,input,textarea,select{font:inherit;color:inherit}
+button{cursor:pointer}
+.mono{font-family:var(--mono)}
+.app{display:flex;min-height:100vh}
+
+/* ---------------- 侧边栏：桌面全宽 / 窄屏图标栏 ---------------- */
+.sidebar{width:228px;flex:0 0 228px;background:var(--navy);color:var(--navy-text);
+  display:flex;flex-direction:column;position:sticky;top:0;height:100vh;overflow-y:auto;z-index:30}
+.brandbox{display:flex;align-items:center;gap:10px;padding:18px 16px;border-bottom:1px solid var(--navy-line)}
+.brandmark{width:34px;height:34px;border-radius:9px;background:linear-gradient(135deg,#3b82f6,#0ea5e9);
+  display:flex;align-items:center;justify-content:center;font-weight:750;font-size:17px;color:#fff;flex:0 0 auto}
+.brandname{font-size:14.5px;font-weight:700;color:#fff;letter-spacing:.1px;white-space:nowrap}
+.brandsub{font-size:11px;color:var(--navy-muted);white-space:nowrap}
+.navarea{padding:14px 10px;flex:1}
+.glabel{font-size:10px;font-weight:700;letter-spacing:1px;color:#64748b;padding:0 10px 8px;text-transform:uppercase;white-space:nowrap}
+.navitem{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;border:0;border-radius:8px;
+  background:transparent;color:var(--navy-text);font-size:13px;font-weight:500;text-align:left;transition:.14s;margin-bottom:2px;white-space:nowrap}
+.navitem:hover{background:var(--navy2);color:#fff}
+.navitem.active{background:rgba(37,99,235,.18);color:#fff;font-weight:650;box-shadow:inset 2px 0 0 #3b82f6}
+.navitem .ico{width:17px;height:17px;flex:0 0 17px;opacity:.88}
+.navitem .label{flex:1;overflow:hidden;text-overflow:ellipsis}
+.nav-divider{height:1px;background:var(--navy-line);margin:12px 8px}
+.group-toggle{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;border:0;border-radius:8px;
+  background:transparent;color:var(--navy-muted);font-size:12px;font-weight:650;text-align:left;transition:.14s;white-space:nowrap}
+.group-toggle:hover{background:var(--navy2);color:#fff}
+.group-toggle .ico{width:17px;height:17px;flex:0 0 17px}
+.group-toggle .chev{width:14px;height:14px;margin-left:auto;transition:transform .18s}
+.group-toggle.open .chev{transform:rotate(180deg)}
+.subnav{display:none;padding:4px 0 0 12px}
+.subnav.show{display:block}
+.subnav .navitem{font-size:12.5px;padding:7px 10px;color:#9fb0c9}
+.subnav .navitem .ico{width:15px;height:15px;flex:0 0 15px}
+.sidefoot{padding:12px 16px;border-top:1px solid var(--navy-line);font-size:10.5px;color:var(--navy-muted);line-height:1.6;white-space:nowrap}
+.sidefoot b{color:#cbd5e1;font-weight:600}
+
+/* ---------------- 顶栏 ---------------- */
+.main{flex:1;min-width:0;display:flex;flex-direction:column}
+.topbar{height:58px;background:#fff;border-bottom:1px solid var(--line);display:flex;align-items:center;
+  gap:12px;padding:0 26px;position:sticky;top:0;z-index:20}
+.crumb{font-size:11.5px;color:var(--muted);line-height:1.4;min-width:0;overflow:hidden;white-space:nowrap}
+.crumb b{color:var(--ink2);font-weight:650}
+.crumb b::after{content:"/";color:#cbd5e1;font-weight:400;margin:0 6px}
+.top-spacer{flex:1}
+.status{display:inline-flex;align-items:center;gap:6px;background:var(--ok-soft);color:var(--ok);
+  border:1px solid #c6eedd;border-radius:999px;padding:4px 10px;font-size:11.5px;font-weight:650;white-space:nowrap}
+.status.off{background:var(--danger-soft);color:var(--danger);border-color:#fecaca}
+.status .dot{width:6px;height:6px;border-radius:50%;background:currentColor}
+.top-meta{font-size:11.5px;color:var(--muted);white-space:nowrap}
+.top-meta b{color:var(--ink2);font-weight:600}
+.iconbtn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:#fff;border-radius:7px;
+  padding:6px 11px;font-size:12px;font-weight:600;color:var(--ink2);transition:.14s;white-space:nowrap}
+.iconbtn:hover{border-color:var(--line3);background:#f8fafc}
+.iconbtn .ico{width:14px;height:14px}
+.iconbtn.primary{background:var(--brand);border-color:var(--brand);color:#fff}
+.iconbtn.primary:hover{background:var(--brand-dark)}
+.iconbtn.danger{background:var(--danger-soft);border-color:#fecaca;color:var(--danger)}
+.iconbtn.ok{background:var(--ok-soft);border-color:#c6eedd;color:var(--ok)}
+.iconbtn.sm{padding:4px 9px;font-size:11.5px;border-radius:6px}
+.iconbtn:disabled{opacity:.55;cursor:wait}
+.content{padding:24px 26px 52px;max-width:1480px;width:100%;margin:0 auto}
+
+/* ---------------- 通用 ---------------- */
+.view{display:none}.view.show{display:block}
+.pagehead{display:flex;align-items:flex-end;justify-content:space-between;gap:14px;margin-bottom:18px;flex-wrap:wrap}
+.pagehead h1{font-size:20px;font-weight:750;letter-spacing:-.3px}
+.pagehead p{font-size:12px;color:var(--muted);margin-top:3px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow);overflow:hidden}
+.card + .card{margin-top:14px}
+.card-head{padding:12px 16px;border-bottom:1px solid var(--line2);display:flex;align-items:center;
+  justify-content:space-between;gap:10px;flex-wrap:wrap;min-height:46px}
+.card-head h2{font-size:13.5px;font-weight:700;display:flex;align-items:center;gap:8px}
+.card-head .desc{font-size:11.5px;color:var(--muted);font-weight:400}
+.card-body{padding:16px}
+.grid{display:grid;gap:14px;align-items:start}
+.g-workbench{grid-template-columns:348px minmax(0,1fr)}
+.g-2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.g-side{grid-template-columns:minmax(0,1fr) 330px}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:16px}
+.kpi{background:#fff;border:1px solid var(--line);border-radius:var(--r);padding:13px 15px;box-shadow:var(--shadow);position:relative}
+.kpi::before{content:"";position:absolute;left:14px;top:0;width:26px;height:2px;background:var(--brand);border-radius:0 0 2px 2px}
+.kpi.ok::before{background:var(--ok)}.kpi.warn::before{background:var(--warn)}.kpi.danger::before{background:var(--danger)}
+.kpi .lab{font-size:11px;color:var(--muted);font-weight:600}
+.kpi .val{font-size:22px;font-weight:750;letter-spacing:-.5px;margin:3px 0 1px;font-variant-numeric:tabular-nums}
+.kpi .sub{font-size:11px;color:var(--muted)}
+label{display:block;font-size:11.5px;font-weight:650;color:var(--ink2);margin-bottom:5px}
+.input,input[type=text],input[type=password],input[type=number],textarea,select{
+  width:100%;border:1px solid var(--line);border-radius:7px;padding:8px 10px;font-size:12.5px;
+  background:#fff;transition:.14s;outline:none}
+input:focus,textarea:focus,select:focus{border-color:var(--brand);box-shadow:0 0 0 3px rgba(37,99,235,.09)}
+textarea{resize:vertical;min-height:96px;line-height:1.6}
+.field{margin-bottom:12px}.row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.hint{font-size:11px;color:var(--muted);margin-top:5px}
+.pill{display:inline-flex;align-items:center;gap:5px;border-radius:5px;padding:2px 8px;font-size:11px;
+  font-weight:650;white-space:nowrap;line-height:1.5}
+.pill.blue{background:var(--brand-soft);color:var(--brand)}
+.pill.green{background:var(--ok-soft);color:var(--ok)}
+.pill.amber{background:var(--warn-soft);color:var(--warn)}
+.pill.red{background:var(--danger-soft);color:var(--danger)}
+.pill.violet{background:var(--violet-soft);color:var(--violet)}
+.pill.gray{background:#f1f4f8;color:var(--muted)}
+.tablewrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th{text-align:left;font-size:10.5px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;
+  background:#fafbfd;padding:9px 12px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:9px 12px;border-bottom:1px solid var(--line2);vertical-align:top;color:var(--ink2)}
+tr:last-child td{border-bottom:0}tbody tr:hover{background:#fafbfe}
+.empty{text-align:center;padding:46px 20px;color:var(--muted);font-size:12.5px}
+.empty .em-ico{display:inline-flex;width:44px;height:44px;border-radius:12px;background:#f1f5f9;
+  align-items:center;justify-content:center;margin-bottom:12px;color:#94a3b8}
+.empty .em-ico .ico{width:22px;height:22px}
+.err{background:var(--danger-soft);border:1px solid #fecaca;color:var(--danger);border-radius:8px;padding:10px 12px;font-size:12px}
+.note{background:var(--brand-soft);border:1px solid #dbeafe;color:#1e40af;border-radius:8px;padding:9px 12px;font-size:12px}
+.jsonbox{background:#0f172a;color:#dbeafe;border-radius:8px;padding:12px 14px;font-family:var(--mono);
+  font-size:11px;line-height:1.6;overflow-x:auto;max-height:340px;white-space:pre-wrap;word-break:break-word}
+.kv{display:grid;grid-template-columns:92px 1fr;gap:6px 10px;font-size:12px}
+.kv .k{color:var(--muted);font-weight:600}.kv .v{color:var(--ink);word-break:break-word}
+.toolbar{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.toolbar .input,.toolbar select{width:auto;min-width:120px;padding:5px 9px;font-size:11.5px}
+.divider{height:1px;background:var(--line2);margin:14px 0}
+.sec-title{font-size:10.5px;font-weight:750;color:var(--muted);letter-spacing:.5px;text-transform:uppercase;margin:0 0 8px}
+.ico{width:16px;height:16px;display:inline-block;vertical-align:-3px}
+
+/* ---------------- 场景列表 ---------------- */
+.scenes{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:14px}
+.scene{border:1px solid var(--line);border-radius:8px;padding:7px 9px;background:#fafbfd;cursor:pointer;
+  transition:.14s;text-align:left;width:100%;display:flex;align-items:flex-start;gap:6px;min-width:0}
+.scene:hover{border-color:#bfdbfe;background:var(--brand-soft)}
+.scene .sdot{width:6px;height:6px;border-radius:50%;margin-top:5px;flex:0 0 6px;background:var(--brand)}
+.scene .sdot.green{background:var(--ok)}.scene .sdot.amber{background:var(--warn)}
+.scene .sdot.red{background:var(--danger)}.scene .sdot.violet{background:var(--violet)}
+.scene .st{font-size:11.5px;font-weight:650;color:var(--ink);line-height:1.35}
+.scene .sd{font-size:10px;color:var(--muted);margin-top:2px;line-height:1.35;
+  display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden}
+.submit{width:100%;background:var(--brand);border:1px solid var(--brand);color:#fff;border-radius:8px;
+  padding:10px;font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center;gap:7px;transition:.14s}
+.submit:hover{background:var(--brand-dark)}
+.spin{display:inline-block;width:13px;height:13px;border:2px solid rgba(255,255,255,.4);border-top-color:#fff;
+  border-radius:50%;animation:sp .7s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+
+/* ---------------- 结果区：摘要 + 分段标签 ---------------- */
+.summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:12px}
+.sum{border:1px solid var(--line);border-radius:8px;padding:9px 12px;background:#fafbfd;min-width:0}
+.sum .sl{font-size:10px;color:var(--muted);font-weight:650;letter-spacing:.3px}
+.sum .sv{font-size:13px;font-weight:700;color:var(--ink);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sum .sv .pill{margin-right:4px}
+.ctxbar{background:#f8fafc;border:1px solid var(--line);border-radius:7px;padding:8px 11px;
+  font-size:11.5px;color:var(--ink2);margin-bottom:14px}
+.tabs{display:flex;gap:2px;border-bottom:1px solid var(--line);margin-bottom:14px}
+.tab{border:0;background:transparent;padding:8px 14px;font-size:12.5px;font-weight:600;color:var(--muted);
+  border-bottom:2px solid transparent;margin-bottom:-1px;transition:.14s}
+.tab:hover{color:var(--ink)}
+.tab.active{color:var(--brand);border-bottom-color:var(--brand)}
+.tabpane{display:none}.tabpane.show{display:block}
+.pipeline{display:flex;align-items:stretch;gap:0;flex-wrap:wrap;margin-bottom:12px}
+.pnode{flex:1;min-width:138px;border:1px solid var(--line);border-radius:8px;padding:9px 11px;background:#fafbfd}
+.pnode .pn{font-size:9.5px;font-weight:750;color:var(--muted);letter-spacing:.5px}
+.pnode .pt{font-size:12px;font-weight:700;color:var(--ink);margin-top:2px}
+.pnode .ps{font-size:10.5px;color:var(--muted);margin-top:1px}
+.pnode.done{border-color:#c6eedd;background:var(--ok-soft)}.pnode.done .pn{color:var(--ok)}
+.pnode.warn{border-color:#f8dfa6;background:var(--warn-soft)}.pnode.warn .pn{color:var(--warn)}
+.parrow{display:flex;align-items:center;padding:0 6px;color:#94a3b8;font-weight:700}
+.review{padding:8px 11px;border-radius:7px;border:1px solid;font-size:11.5px;margin-bottom:6px}
+.review.ok{background:var(--ok-soft);border-color:#c6eedd;color:#065f46}
+.review.bad{background:var(--warn-soft);border-color:#f8dfa6;color:#92400e}
+.draft{background:#f8fafc;border:1px solid var(--line);border-left:2px solid var(--brand);
+  border-radius:7px;padding:11px 13px;font-size:13px;white-space:pre-wrap;color:var(--ink)}
+.draft.handoff{background:var(--warn-soft);border-color:#f8dfa6;border-left-color:var(--warn)}
+.kbhit{border:1px solid var(--line);border-radius:8px;padding:9px 11px;margin-bottom:7px;font-size:12px;background:#fafbfd}
+.kbhit .src{font-size:10.5px;font-weight:700;color:var(--brand);margin-bottom:3px;display:flex;justify-content:space-between;gap:8px}
+.trace{list-style:none;border-left:2px solid var(--line);margin-left:5px;padding-left:15px}
+.trace li{position:relative;font-size:11.5px;color:var(--ink2);padding:3px 0}
+.trace li::before{content:"";position:absolute;left:-21px;top:8px;width:7px;height:7px;border-radius:50%;
+  background:var(--brand);border:2px solid #fff;box-shadow:0 0 0 1px var(--brand)}
+
+/* ---------------- 用户门户 ---------------- */
+.portal-wrap{max-width:680px;margin:0 auto}
+.chat{display:flex;flex-direction:column;height:calc(100vh - 175px);min-height:500px}
+.chat-head{background:linear-gradient(120deg,#1d4ed8,#0ea5e9);color:#fff;padding:14px 18px;display:flex;align-items:center;gap:11px}
+.chat-head .ava{width:36px;height:36px;border-radius:9px;background:rgba(255,255,255,.2);
+  display:flex;align-items:center;justify-content:center}
+.chat-head .ava .ico{width:19px;height:19px}
+.chat-head .t{font-size:14px;font-weight:700}.chat-head .s{font-size:11px;opacity:.86}
+.chat-login{padding:9px 14px;background:#f8fafc;border-bottom:1px solid var(--line);display:flex;
+  align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--muted)}
+.chat-login select,.chat-login input{width:auto;padding:4px 8px;font-size:11.5px}
+.chat-body{flex:1;overflow-y:auto;padding:18px;display:flex;flex-direction:column;gap:11px;background:#f8fafc}
+.bubble{max-width:82%;padding:10px 13px;border-radius:11px;font-size:12.5px;white-space:pre-wrap;word-break:break-word}
+.bubble.me{align-self:flex-end;background:var(--brand);color:#fff;border-bottom-right-radius:3px}
+.bubble.bot{align-self:flex-start;background:#fff;border:1px solid var(--line);border-bottom-left-radius:3px}
+.bubble.bot.typing{display:flex;gap:5px;align-items:center;padding:13px 15px}
+.dot{width:6px;height:6px;border-radius:50%;background:#94a3b8;animation:bl 1.2s infinite}
+.dot:nth-child(2){animation-delay:.2s}.dot:nth-child(3){animation-delay:.4s}
+@keyframes bl{0%,60%,100%{opacity:.3}30%{opacity:1}}
+.notice{align-self:center;background:var(--warn-soft);color:var(--warn);border:1px solid #f8dfa6;
+  font-size:11px;border-radius:7px;padding:5px 11px;max-width:88%}
+.chat-input{display:flex;gap:9px;padding:11px 14px;border-top:1px solid var(--line);background:#fff}
+.chat-input input{flex:1}
+
+/* ---------------- 弹窗 / 提示 ---------------- */
+.modal{position:fixed;inset:0;background:rgba(15,23,42,.46);display:none;align-items:center;justify-content:center;z-index:50;padding:20px}
+.modal.show{display:flex}
+.modal-box{background:#fff;border-radius:12px;width:100%;max-width:440px;box-shadow:0 20px 60px rgba(15,23,42,.22);overflow:hidden}
+.modal-head{padding:14px 18px;border-bottom:1px solid var(--line);font-size:14px;font-weight:700;display:flex;justify-content:space-between;align-items:center}
+.modal-body{padding:18px}.modal-foot{padding:12px 18px;border-top:1px solid var(--line2);display:flex;justify-content:flex-end;gap:8px;background:#fafbfd}
+.toast{position:fixed;right:20px;bottom:20px;z-index:60;display:none;max-width:420px;
+  background:#111827;color:#fff;padding:10px 14px;border-radius:8px;font-size:12px;box-shadow:0 10px 30px rgba(0,0,0,.18)}
+.toast.show{display:block}.toast.err{background:var(--danger)}.toast.ok{background:var(--ok)}
+
+/* ---------------- 响应式：窄屏竖图标栏，绝不横向换行 ---------------- */
+@media(max-width:1020px){
+  .sidebar{width:62px;flex:0 0 62px}
+  .brandbox{padding:14px 13px;justify-content:center}
+  .brandname,.brandsub,.glabel,.navitem .label,.group-toggle .gtxt,.group-toggle .chev,.sidefoot{display:none}
+  .navarea{padding:12px 8px;position:relative}
+  .navitem,.group-toggle{justify-content:center;padding:10px 0}
+  .nav-divider{margin:10px 4px}
+  .subnav{display:none;position:fixed;left:62px;top:118px;width:200px;background:var(--navy2);
+    border:1px solid var(--navy-line);border-radius:9px;padding:6px;box-shadow:0 12px 32px rgba(0,0,0,.35);z-index:40}
+  .subnav.show{display:block}
+  .subnav .navitem{justify-content:flex-start;padding:8px 10px}
+  .subnav .navitem .label{display:block}
+  .g-workbench,.g-side{grid-template-columns:1fr}
+  .summary{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .kpis,.g-4{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:680px){
+  .topbar{padding:0 12px}.top-meta{display:none}.content{padding:16px 12px 40px}
+  .g-2,.g-3,.kpis{grid-template-columns:1fr}
+}
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header>
-    <div class="logo">T</div>
-    <div>
-      <h1>Tickemate · 智能工单处理 Agent</h1>
-      <div class="tagline">从客户描述到可发送回复：自动分类 → 知识库检索 → 工具调用 → 草稿生成 → 置信度路由 → 人工兜底</div>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brandbox" title="Tickemate 智能工单 Agent 控制台">
+      <div class="brandmark">T</div>
+      <div><div class="brandname">Tickemate</div><div class="brandsub">Agent 控制台</div></div>
     </div>
-  </header>
-  <div class="chips">
-    <span class="chip"><b>LangGraph</b> 7 节点状态图</span>
-    <span class="chip"><b>RAG</b> Chroma 检索</span>
-    <span class="chip"><b>Function Calling</b> 4 工具</span>
-    <span class="chip"><b>置信度路由</b> 低置信转人工</span>
-    <span class="chip"><b>FastAPI</b> 接口服务</span>
-    <span class="chip"><b>SQLite</b> 多轮记忆</span>
-  </div>
+    <div class="navarea">
+      <div class="glabel">核心工作台</div>
+      <button class="navitem active" data-view="workbench" title="工单处理工作台">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        <span class="label">工单工作台</span></button>
+      <button class="navitem" data-view="portal" title="用户对话门户">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        <span class="label">用户对话</span></button>
+      <button class="navitem" data-view="human" title="人工坐席队列">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        <span class="label">人工队列</span></button>
+      <button class="navitem" data-view="kb" title="知识库治理">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+        <span class="label">知识库</span></button>
 
-  <div class="tabs">
-    <button class="tab active" id="tab-staff" onclick="switchView('staff')">🛠 客服工作台</button>
-    <button class="tab" id="tab-user" onclick="switchView('user')">💬 用户门户</button>
-  </div>
-
-  <div class="view show" id="view-staff">
-  <div class="grid">
-    <div class="card">
-      <h2><span class="n">1</span>提交一张工单</h2>
-      <div class="body">
-        <div class="examples">
-          <span>试试示例：</span>
-          <div class="ex-btns">
-            <button class="ex-btn" data-t="物流异常">物流未更新</button>
-            <button class="ex-btn" data-t="退款">退款到账</button>
-            <button class="ex-btn" data-t="模糊">模糊咨询（转人工）</button>
-          </div>
-        </div>
-        <div class="row">
-          <div><label>工单号</label><input id="tid" value="T-DEMO-001"></div>
-          <div><label>客户号（可选）</label><input id="cid" placeholder="C001"></div>
-        </div>
-        <div style="margin-bottom:14px"><label>订单号（可选）</label><input id="oid" placeholder="A1001"></div>
-        <label>客户原始描述</label>
-        <textarea id="content" placeholder="例如：我的订单显示已发货，但物流信息三天没更新了，能帮我查一下吗？"></textarea>
-        <button class="primary" id="go">开始处理工单</button>
+      <div class="nav-divider"></div>
+      <button class="group-toggle" id="group-toggle" title="企业级治理（展开更多）">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v18M3 12h18"/><circle cx="12" cy="12" r="9"/></svg>
+        <span class="gtxt">企业级治理</span>
+        <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
+      </button>
+      <div class="subnav" id="subnav">
+        <button class="navitem" data-view="eval" title="评测与难例池"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg><span class="label">评测与难例池</span></button>
+        <button class="navitem" data-view="experiments" title="灰度实验 / A·B"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 3v18h18"/><path d="M18 17V9M13 17V5M8 17v-3"/></svg><span class="label">灰度实验 / A·B</span></button>
+        <button class="navitem" data-view="prompts" title="Prompt 版本中心"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg><span class="label">Prompt 版本</span></button>
+        <button class="navitem" data-view="cost" title="成本路由 / ROI"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10"/><path d="M12 6v12M15 9.5a2.5 2.5 0 0 0-2.5-2h-1a2 2 0 0 0 0 4h1a2 2 0 0 1 0 4h-1a2.5 2.5 0 0 1-2.5-2"/></svg><span class="label">成本与 ROI</span></button>
+        <button class="navitem" data-view="compliance" title="安全合规 / 审计"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg><span class="label">安全合规</span></button>
+        <button class="navitem" data-view="monitoring" title="运行监控"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg><span class="label">运行监控</span></button>
       </div>
     </div>
+    <div class="sidefoot"><b>LangGraph · FastAPI</b><br>鉴权默认开启</div>
+  </aside>
 
-    <div class="card">
-      <h2><span class="n">2</span>Agent 处理结果</h2>
-      <div class="body">
-        <div class="empty" id="empty">
-          <div class="big">🤖</div>
-          <div>填写左侧工单并点击「开始处理」<br>实时查看 Agent 的每一步决策</div>
-        </div>
-        <div class="result" id="result">
-          <div class="headline">
-            <span class="badge green" id="cat">分类</span>
-            <span class="badge blue" id="expert">专家</span>
-            <span class="badge" id="exp" style="display:none;background:#eef2ff;color:#4338ca">灰度</span>
-            <span class="badge" id="pv" style="display:none;background:#ecfdf5;color:#047857" title="本轮实际生效的 Prompt 版本">Prompt</span>
-            <span class="conf">置信度 <b id="conf">—</b></span>
-            <span class="badge amber" id="route" style="display:none">转人工</span>
-          </div>
-          <div id="ctx-line" style="font-size:12px;color:var(--sub);margin-top:10px;padding:8px 11px;background:#f8fafb;border:1px solid var(--line);border-radius:8px"></div>
-          <div class="sec" style="margin-top:16px">
-            <h3>🤝 多 Agent 协作</h3>
-            <div class="agentflow" id="agentflow"></div>
-            <div id="reviewbox"></div>
-          </div>
-          <div class="sec">
-            <h3>✉️ 回复草稿</h3>
-            <div class="draft" id="draft"></div>
-          </div>
-          <div class="sec" id="handoff-sec" style="display:none">
-            <h3>🙋 人工交接单</h3>
-            <div class="draft" id="handoff" style="background:#fff8ec;border-color:#ffe1a8"></div>
-          </div>
-          <div class="sec">
-            <h3>🔍 知识库命中</h3>
-            <div id="kb"></div>
-          </div>
-          <div class="sec">
-            <h3>👤 客户画像（坐席上下文）</h3>
-            <div class="kv" id="cust"></div>
-          </div>
-          <div class="sec">
-            <h3>📦 订单信息（工具调用）</h3>
-            <div class="kv" id="order"></div>
-          </div>
-          <div class="sec">
-            <h3>🧭 节点执行轨迹</h3>
-            <ul class="trace" id="trace"></ul>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-  </div>
+  <div class="main">
+    <header class="topbar">
+      <div class="crumb"><b id="crumb-title">工单工作台</b><span id="crumb-sub">从客户描述到可发送回复的全链路可观测</span></div>
+      <div class="top-spacer"></div>
+      <span class="status" id="health-pill"><span class="dot"></span>连接中</span>
+      <span class="top-meta" id="health-meta"></span>
+      <button class="iconbtn sm" id="btn-key"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="7.5" cy="15.5" r="5.5"/><path d="M21 2l-9.6 9.6M15.5 7.5l3 3L22 7.5l-3-3"/></svg>API Key</button>
+      <button class="iconbtn sm" id="btn-refresh" title="刷新当前页"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg></button>
+    </header>
 
-  <div class="view" id="view-user">
-    <div class="card chat-card">
-      <div class="chat-head">
-        <div class="ava">🤖</div>
-        <div>
-          <div class="t">智能客服小 T</div>
-          <div class="s">7×24 在线 · 通常 10 秒内回复 · 疑难问题转人工</div>
+    <main class="content">
+      <!-- ============ 1. 工单工作台 ============ -->
+      <section class="view show" id="view-workbench">
+        <div class="pagehead">
+          <div><h1>工单工作台</h1><p>选择业务场景一键填入，观察分诊、工具调用、知识检索、审核与人工路由</p></div>
         </div>
-      </div>
-      <div id="login-bar" style="padding:10px 16px;background:#f8fafb;border-bottom:1px solid var(--line);font-size:12px;color:var(--sub);display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-        <span>👤 当前登录</span>
-        <select id="login-user" style="border:1px solid var(--line);border-radius:7px;padding:4px 8px;font:inherit;font-size:12px;color:var(--ink);background:#fff">
-          <option value="C002">C002 · 金牌会员</option>
-          <option value="C001">C001 · 普通会员</option>
-          <option value="C003">C003 · 银牌会员</option>
-        </select>
-        <span>关联订单</span>
-        <select id="login-order" style="border:1px solid var(--line);border-radius:7px;padding:4px 8px;font:inherit;font-size:12px;color:var(--ink);background:#fff"></select>
-        <span style="margin-left:auto">API Key</span>
-        <input id="api-key" type="password" placeholder="鉴权开启时填写" style="width:130px;border:1px solid var(--line);border-radius:7px;padding:4px 8px;font:inherit;font-size:12px;color:var(--ink)" />
-      </div>
-      <div class="chat-body" id="chat-body">
-        <div class="bubble bot">您好，我是智能客服小 T，请问有什么可以帮您？</div>
-      </div>
-      <div class="chat-input">
-        <input id="chat-msg" placeholder="描述您遇到的问题，如：我的快递三天没更新了" onkeydown="if(event.key==='Enter')sendUser()">
-        <button id="chat-send" onclick="sendUser()">发送</button>
-      </div>
-    </div>
-  </div>
+        <div class="grid g-workbench">
+          <div class="card">
+            <div class="card-head"><h2>新建工单</h2><span class="desc">场景预设 / 业务字段</span></div>
+            <div class="card-body">
+              <div class="sec-title">演示场景</div>
+              <div class="scenes" id="scene-list"></div>
+              <div class="divider"></div>
+              <div class="row2 field">
+                <div><label>工单号</label><input id="tid" value="T-DEMO-001"></div>
+                <div><label>客户等级</label><select id="tier"><option value="">自动识别</option><option value="vip">VIP</option><option value="normal">普通</option></select></div>
+              </div>
+              <div class="row2 field">
+                <div><label>客户号</label><input id="cid" placeholder="C002（可选）"></div>
+                <div><label>订单号</label><input id="oid" placeholder="A1002（可选）"></div>
+              </div>
+              <div class="field"><label>客户原始描述</label><textarea id="content" placeholder="输入客户咨询内容…"></textarea></div>
+              <button class="submit" id="go"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 5l7 7-7 7"/></svg>开始处理</button>
+              <div class="hint">通过右上角配置 API Key 后走完整鉴权 / 限流 / 审计链路。</div>
+            </div>
+          </div>
 
-  <div class="foot">Tickemate · LangGraph 7 节点 · 17 项测试 · 20 条评测集 · 离线兜底可运行</div>
+          <div class="card">
+            <div class="card-head"><h2>决策结果</h2><span class="desc" id="wb-decision">等待提交</span></div>
+            <div class="card-body">
+              <div class="empty" id="empty">
+                <span class="em-ico"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="9"/><path d="M8 12h8M12 8v8"/></svg></span>
+                <div>填写左侧工单并提交，查看 Agent 每一步决策依据</div>
+              </div>
+              <div id="result" style="display:none">
+                <div class="summary">
+                  <div class="sum"><div class="sl">分类 / 派单</div><div class="sv" id="sum-cat">—</div></div>
+                  <div class="sum"><div class="sl">置信度</div><div class="sv" id="sum-conf">—</div></div>
+                  <div class="sum"><div class="sl">路由结论</div><div class="sv" id="sum-route">—</div></div>
+                  <div class="sum"><div class="sl">知识库命中</div><div class="sv" id="sum-kb">—</div></div>
+                </div>
+                <div id="wb-badges" class="toolbar" style="margin-bottom:10px"></div>
+                <div class="ctxbar" id="ctx-line"></div>
+                <div class="tabs">
+                  <button class="tab active" data-pane="decision">决策链路与草稿</button>
+                  <button class="tab" data-pane="evidence">证据与上下文</button>
+                  <button class="tab" data-pane="trace">执行轨迹与快照</button>
+                </div>
+                <div class="tabpane show" id="pane-decision">
+                  <div class="sec-title">多 Agent 协作链路</div>
+                  <div class="pipeline" id="pipeline"></div>
+                  <div id="reviewbox" style="margin-bottom:14px"></div>
+                  <div class="sec-title">回复草稿</div>
+                  <div class="draft" id="draft"></div>
+                  <div id="handoff-sec" style="display:none;margin-top:12px">
+                    <div class="sec-title">人工交接单</div><div class="draft handoff" id="handoff"></div>
+                  </div>
+                </div>
+                <div class="tabpane" id="pane-evidence">
+                  <div class="grid g-2">
+                    <div><div class="sec-title">知识库命中</div><div id="kb"></div></div>
+                    <div>
+                      <div class="sec-title">订单信息（工具调用）</div><div id="order" class="kv" style="margin-bottom:14px"></div>
+                      <div class="sec-title">客户画像</div><div id="cust" class="kv"></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="tabpane" id="pane-trace">
+                  <div class="sec-title">节点执行轨迹</div><ul class="trace" id="trace"></ul>
+                  <div class="divider"></div>
+                  <div class="toolbar"><button class="iconbtn sm" id="btn-decision">查看决策快照 JSON</button><span class="hint" id="wb-decision-id"></span></div>
+                  <div id="decision-view" style="display:none;margin-top:10px"><div class="jsonbox"></div></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 2. 用户对话 ============ -->
+      <section class="view" id="view-portal">
+        <div class="pagehead"><div><h1>用户对话</h1><p>登录态多轮对话，验证身份识别、关联订单带入与人工兜底</p></div></div>
+        <div class="portal-wrap"><div class="card chat">
+          <div class="chat-head"><div class="ava"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></div>
+            <div><div class="t">智能客服小 T</div><div class="s">7×24 在线 · 自动识别登录身份 · 疑难问题转人工</div></div></div>
+          <div class="chat-login">
+            <span>登录客户</span>
+            <select id="login-user"><option value="C002">C002 · 金牌会员</option><option value="C001">C001 · 普通会员</option><option value="C003">C003 · 银牌会员</option></select>
+            <span>关联订单</span><select id="login-order"></select>
+            <button class="iconbtn sm" id="btn-newchat" style="margin-left:auto">新会话</button>
+          </div>
+          <div class="chat-body" id="chat-body"><div class="bubble bot">您好，我是智能客服小 T，请问有什么可以帮您？</div></div>
+          <div class="chat-input"><input id="chat-msg" placeholder="描述您的问题，如：我的快递三天没更新了" onkeydown="if(event.key==='Enter')sendUser()"><button class="iconbtn primary" id="chat-send">发送</button></div>
+        </div></div>
+      </section>
+
+      <!-- ============ 3. 人工队列 ============ -->
+      <section class="view" id="view-human">
+        <div class="pagehead"><div><h1>人工队列</h1><p>转人工工单分级 SLA、接单 / 结单回流与难例沉淀</p></div>
+          <div class="actions"><button class="iconbtn sm" onclick="loadHuman()">刷新队列</button></div></div>
+        <div class="kpis" id="human-kpis"></div>
+        <div class="grid g-side">
+          <div class="card"><div class="card-head"><h2>待处置工单</h2><div class="toolbar">
+            <select id="human-status"><option value="">全部状态</option><option value="pending">待接单</option><option value="claimed">处置中</option><option value="resolved">已结单</option><option value="returned">已退回</option></select>
+            <button class="iconbtn sm" onclick="loadHuman()">筛选</button></div></div>
+            <div class="tablewrap"><table><thead><tr><th>ID</th><th>原因码</th><th>分类</th><th>状态</th><th>等待</th><th>操作</th></tr></thead><tbody id="human-rows"></tbody></table></div>
+          </div>
+          <div>
+            <div class="card"><div class="card-head"><h2>处置面板</h2><span class="desc" id="human-sel">未选中</span></div><div class="card-body" id="human-panel"><div class="empty">点击左侧队列中的工单进行处置</div></div></div>
+            <div class="card"><div class="card-head"><h2>分级 SLA 字典</h2></div><div class="card-body" id="human-codes"></div></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 4. 知识库 ============ -->
+      <section class="view" id="view-kb">
+        <div class="pagehead"><div><h1>知识库</h1><p>条目版本、草稿 / 发布 / 下架、冲突检测、策略过滤预览与重建索引</p></div>
+          <div class="actions"><button class="iconbtn sm" onclick="loadKb()">刷新</button><button class="iconbtn primary sm" id="kb-reindex">重建索引</button></div></div>
+        <div class="kpis" id="kb-kpis"></div>
+        <div class="grid g-2">
+          <div class="card"><div class="card-head"><h2>条目登记</h2><span class="desc">发布后才进入检索</span></div>
+            <div class="tablewrap"><table><thead><tr><th>来源</th><th>状态</th><th>版本</th><th>优先级</th><th>操作</th></tr></thead><tbody id="kb-rows"></tbody></table></div>
+          </div>
+          <div>
+            <div class="card"><div class="card-head"><h2>冲突检测</h2><span class="desc" id="kb-conflict-count"></span></div><div class="card-body" id="kb-conflicts"></div></div>
+            <div class="card"><div class="card-head"><h2>生效预览</h2><button class="iconbtn sm" onclick="api('/kb/preview').then(d=>showJson('kb-preview-json',d))">查看策略报告</button></div>
+              <div class="card-body"><div id="kb-preview"></div><div id="kb-preview-json" style="display:none;margin-top:10px"><div class="jsonbox"></div></div></div></div>
+            <div class="card"><div class="card-head"><h2>审核变更流水</h2></div><div class="card-body" id="kb-audit"></div></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 5. 评测与难例 ============ -->
+      <section class="view" id="view-eval">
+        <div class="pagehead"><div><h1>评测与难例池</h1><p>按版本归因的采纳率 / 改写幅度 / 转人工率，以及线上难例收敛</p></div>
+          <div class="actions"><button class="iconbtn sm" onclick="loadEval()">刷新</button></div></div>
+        <div class="kpis" id="eval-kpis"></div>
+        <div class="grid g-2">
+          <div>
+            <div class="card"><div class="card-head"><h2>反馈总览</h2></div><div class="card-body" id="fb-overview"></div></div>
+            <div class="card"><div class="card-head"><h2>按版本效果对比</h2></div><div class="card-body" id="fb-version"></div></div>
+          </div>
+          <div class="card"><div class="card-head"><h2>难例池</h2><span class="desc" id="hard-stats"></span></div>
+            <div class="tablewrap"><table><thead><tr><th>ID</th><th>Query</th><th>原因</th><th>状态</th><th>操作</th></tr></thead><tbody id="hard-rows"></tbody></table></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 6. 灰度实验 ============ -->
+      <section class="view" id="view-experiments">
+        <div class="pagehead"><div><h1>灰度实验 / A·B</h1><p>稳定哈希分桶、流量渐进、护栏自动回滚</p></div>
+          <div class="actions"><button class="iconbtn sm" onclick="loadExperiments()">刷新</button></div></div>
+        <div id="exp-active" class="note" style="margin-bottom:14px"></div>
+        <div class="grid g-side">
+          <div class="card"><div class="card-head"><h2>实验清单</h2></div><div class="tablewrap"><table><thead><tr><th>名称</th><th>状态</th><th>流量</th><th>主指标</th><th>操作</th></tr></thead><tbody id="exp-rows"></tbody></table></div></div>
+          <div class="card"><div class="card-head"><h2>实验报告</h2><span class="desc" id="exp-report-name">选择实验</span></div><div class="card-body" id="exp-report"><div class="empty">点击实验名称查看 A/B 指标与显著性</div></div></div>
+        </div>
+      </section>
+
+      <!-- ============ 7. Prompt 版本 ============ -->
+      <section class="view" id="view-prompts">
+        <div class="pagehead"><div><h1>Prompt 版本</h1><p>版本登记、生效切换、一键回滚与按版本效果归因</p></div>
+          <div class="actions"><button class="iconbtn sm" onclick="loadPrompts()">刷新</button></div></div>
+        <div class="grid g-2">
+          <div class="card"><div class="card-head"><h2>版本清单</h2></div>
+            <div class="tablewrap"><table><thead><tr><th>名称 / 版本</th><th>状态</th><th>说明</th><th>操作</th></tr></thead><tbody id="prompt-rows"></tbody></table></div>
+          </div>
+          <div>
+            <div class="card"><div class="card-head"><h2>解析实况</h2></div><div class="card-body" id="prompt-resolve"></div></div>
+            <div class="card"><div class="card-head"><h2>激活历史</h2></div><div class="card-body" id="prompt-history"></div></div>
+            <div class="card"><div class="card-head"><h2>版本效果报告</h2></div><div class="card-body" id="prompt-report"></div></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 8. 成本 / ROI ============ -->
+      <section class="view" id="view-cost">
+        <div class="pagehead"><div><h1>成本与 ROI</h1><p>规则 / 轻量 / 标准三档分级路由，与 always-standard 实测基线对比</p></div>
+          <div class="actions"><select id="cost-days" style="width:auto"><option value="7">近 7 天</option><option value="30">近 30 天</option><option value="365">全量</option></select><button class="iconbtn sm" onclick="loadCost()">刷新</button></div></div>
+        <div class="kpis" id="cost-kpis"></div>
+        <div class="grid g-2">
+          <div class="card"><div class="card-head"><h2>档位 / 模型分布</h2></div><div class="card-body" id="cost-breakdown"></div></div>
+          <div class="card"><div class="card-head"><h2>ROI 基线对比</h2></div><div class="card-body" id="cost-roi"></div></div>
+        </div>
+      </section>
+
+      <!-- ============ 9. 安全合规 ============ -->
+      <section class="view" id="view-compliance">
+        <div class="pagehead"><div><h1>安全合规</h1><p>鉴权、PII 脱敏、留存清理、主体删除与审计哈希链完整性</p></div>
+          <div class="actions"><button class="iconbtn sm" onclick="loadCompliance()">自检</button><button class="iconbtn sm" id="btn-audit-verify">校验哈希链</button></div></div>
+        <div class="kpis" id="comp-kpis"></div>
+        <div class="grid g-2">
+          <div class="card"><div class="card-head"><h2>合规自检清单</h2></div><div class="card-body" id="comp-checks"></div></div>
+          <div>
+            <div class="card"><div class="card-head"><h2>留存与主体删除</h2></div><div class="card-body" id="comp-ops"></div></div>
+            <div class="card"><div class="card-head"><h2>审计流水</h2><span class="desc" id="audit-stats"></span></div>
+              <div class="tablewrap"><table><thead><tr><th>时间</th><th>动作</th><th>对象</th><th>操作人指纹</th><th>状态</th></tr></thead><tbody id="audit-rows"></tbody></table></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 10. 运行监控 ============ -->
+      <section class="view" id="view-monitoring">
+        <div class="pagehead"><div><h1>运行监控</h1><p>真实后端、缓存、检索、限流与 Prometheus 指标暴露状态</p></div>
+          <div class="actions"><button class="iconbtn sm" onclick="loadMonitoring()">刷新</button></div></div>
+        <div class="grid g-2">
+          <div class="card"><div class="card-head"><h2>后端与运行时实况</h2><span class="desc">/health</span></div><div class="card-body"><div class="jsonbox" id="mon-health"></div></div></div>
+          <div>
+            <div class="card"><div class="card-head"><h2>Prometheus 指标</h2><button class="iconbtn sm" onclick="loadMetrics()">刷新指标</button></div><div class="card-body"><div class="jsonbox" id="mon-metrics"></div></div></div>
+            <div class="card"><div class="card-head"><h2>监控栈入口</h2></div><div class="card-body" id="mon-links"></div></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
 </div>
+
+<div class="modal" id="key-modal">
+  <div class="modal-box">
+    <div class="modal-head"><span>配置 API Key</span><button class="iconbtn sm" onclick="closeModal('key-modal')">✕</button></div>
+    <div class="modal-body">
+      <label>API Key（对应后端 API_KEYS 环境变量）</label>
+      <input type="password" id="modal-key" placeholder="输入后保存在当前浏览器">
+      <div class="hint">所有业务请求通过 <code>X-API-Key</code> 头传递，服务端仅记录 SHA-256 指纹。</div>
+      <div id="key-state" style="margin-top:10px"></div>
+    </div>
+    <div class="modal-foot"><button class="iconbtn" onclick="closeModal('key-modal')">取消</button><button class="iconbtn primary" id="btn-save-key">保存并检测</button></div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
 
 <script>
 const $ = id => document.getElementById(id);
-function switchView(v){
-  $('view-staff').classList.toggle('show', v==='staff');
-  $('view-user').classList.toggle('show', v==='user');
-  $('tab-staff').classList.toggle('active', v==='staff');
-  $('tab-user').classList.toggle('active', v==='user');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt = (v, d=2) => v==null || v==='' || Number.isNaN(Number(v)) ? '—' : Number(v).toFixed(d);
+let API_KEY = '';
+try { API_KEY = localStorage.getItem('tickemate_api_key') || ''; } catch(e) {}
+$('modal-key').value = API_KEY;
+function toast(msg, tone='info'){
+  const t=$('toast'); t.textContent=msg; t.className='toast show '+(tone==='err'?'err':tone==='ok'?'ok':'');
+  clearTimeout(t._h); t._h=setTimeout(()=>t.classList.remove('show'),3600);
+}
+function reqHeaders(extra={}){ return Object.assign({'Content-Type':'application/json'}, API_KEY ? {'X-API-Key':API_KEY} : {}, extra); }
+async function api(path, opts={}){
+  const r = await fetch(path, Object.assign({headers:reqHeaders()}, opts));
+  const text = await r.text();
+  let data = text;
+  try { data = text ? JSON.parse(text) : {}; } catch(e) {}
+  if(!r.ok){
+    const detail = (data && typeof data==='object') ? (data.detail || JSON.stringify(data)) : data;
+    throw new Error((r.status===401 ? '401 鉴权失败，请先配置 API Key：' : '') + (detail || r.statusText));
+  }
+  return data;
+}
+function post(path, body={}){ return api(path, {method:'POST', body:JSON.stringify(body)}); }
+function patch(path, body={}){ return api(path, {method:'PATCH', body:JSON.stringify(body)}); }
+function showJson(id, data){ const el=$(id); el.style.display='block'; el.querySelector('.jsonbox').textContent=JSON.stringify(data,null,2); }
+function statCard(label,val,sub,tone=''){ return `<div class="kpi ${tone}"><div class="lab">${esc(label)}</div><div class="val">${esc(val)}</div><div class="sub">${esc(sub||'')}</div></div>`; }
+function pill(text,tone='gray'){ return `<span class="pill ${tone}">${esc(text)}</span>`; }
+function kvRows(obj){ return Object.entries(obj||{}).map(([k,v])=>`<div class="k">${esc(k)}</div><div class="v">${esc(v==null?'—':v)}</div>`).join(''); }
+function renderTable(id, rows, emptyText='暂无数据'){
+  $(id).innerHTML=rows.length?rows.join(''):`<tr><td colspan="9"><div class="empty">${esc(emptyText)}</div></td></tr>`;
+}
+function toneByStatus(s){
+  s=String(s||'').toLowerCase();
+  if(['published','active','resolved','passed','ok','completed','verified','true'].includes(s)) return 'green';
+  if(['running','claimed','draft'].includes(s)) return 'blue';
+  if(['pending','returned','archived','paused','warning'].includes(s)) return 'amber';
+  if(['rolled_back','failed','overdue','false','broken'].includes(s)) return 'red';
+  return 'gray';
 }
 
-/* ---------------- 用户视角：聊天 ---------------- */
-// 模拟登录态：真实产品里这些由登录会话注入，这里用种子数据模拟。
-// 切换客户时联动其名下订单，让"用户带着身份和订单来咨询"这件事可见。
-const USER_ORDERS = {
-  C001: [{id:'A1001',s:'已签收'},{id:'A1023',s:'已签收'}],
-  C002: [{id:'A1002',s:'运输中'},{id:'A1004',s:'已发货'},{id:'A1018',s:'已退货'},{id:'A1031',s:'派送失败'}],
-  C003: [{id:'A1003',s:'异常'},{id:'A1020',s:'拦截中'},{id:'A1030',s:'运输中'},{id:'A1041',s:'已发货'}]
+/* ---------------- 导航 ---------------- */
+const VIEW_META = {
+  workbench:['工单工作台','从客户描述到可发送回复的全链路可观测'],
+  portal:['用户对话','登录态多轮对话与人工兜底'],
+  human:['人工队列','分级 SLA、处置与反馈回流'],
+  kb:['知识库','版本发布、冲突检测与策略过滤'],
+  eval:['评测与难例池','版本归因与难例收敛'],
+  experiments:['灰度实验 / A·B','稳定分桶、护栏与自动回滚'],
+  prompts:['Prompt 版本','版本生效、回滚与效果归因'],
+  cost:['成本与 ROI','三档路由与实测基线对比'],
+  compliance:['安全合规','鉴权、脱敏、留存与哈希链'],
+  monitoring:['运行监控','后端实况与 Prometheus 指标']
 };
-function onUserChange(){
-  const cid = $('login-user').value;
-  $('login-order').innerHTML = (USER_ORDERS[cid]||[])
-    .map(o=>`<option value="${o.id}">${o.id} · ${o.s}</option>`).join('');
+const LOADERS = {
+  workbench:()=>Promise.resolve(), portal:()=>Promise.resolve(),
+  human:loadHuman, kb:loadKb, eval:loadEval, experiments:loadExperiments,
+  prompts:loadPrompts, cost:loadCost, compliance:loadCompliance, monitoring:loadMonitoring
+};
+const GOVERNANCE = ['eval','experiments','prompts','cost','compliance','monitoring'];
+let currentView='workbench';
+$('group-toggle').onclick=()=>{
+  const open=$('subnav').classList.toggle('show');
+  $('group-toggle').classList.toggle('open',open);
+};
+function setView(v){
+  if(!VIEW_META[v]) v='workbench';
+  currentView=v;
+  document.querySelectorAll('.view').forEach(x=>x.classList.toggle('show', x.id==='view-'+v));
+  document.querySelectorAll('.navitem').forEach(x=>x.classList.toggle('active', x.dataset.view===v));
+  $('subnav').classList.toggle('show', GOVERNANCE.includes(v));
+  $('group-toggle').classList.toggle('open', GOVERNANCE.includes(v));
+  $('crumb-title').textContent=VIEW_META[v][0];
+  $('crumb-sub').textContent=VIEW_META[v][1];
+  LOADERS[v]().catch(e=>toast(e.message,'err'));
 }
-onUserChange();  // 初始化订单下拉
-// 第⑦项：鉴权默认开，演示页支持填写 API Key 并记住在当前浏览器（不落服务端）
-const apiKeyInput = $('api-key');
-try { apiKeyInput.value = localStorage.getItem('tickemate_api_key') || ''; } catch(e) {}
-apiKeyInput.addEventListener('change', ()=>{
-  try { localStorage.setItem('tickemate_api_key', apiKeyInput.value.trim()); } catch(e) {}
+document.querySelectorAll('.navitem').forEach(b=>b.onclick=()=>setView(b.dataset.view));
+function switchView(v){ setView(v==='user'?'portal':'workbench'); }
+$('btn-refresh').onclick=()=>{ checkHealth(); LOADERS[currentView]().catch(e=>toast(e.message,'err')); };
+
+/* ---------------- 结果分段标签 ---------------- */
+document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{
+  document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('active', x===t));
+  document.querySelectorAll('.tabpane').forEach(x=>x.classList.toggle('show', x.id==='pane-'+t.dataset.pane));
 });
-function apiHeaders(){
-  const k = apiKeyInput.value.trim();
-  return Object.assign({'Content-Type':'application/json'}, k ? {'X-API-Key':k} : {});
-}
-// 多轮：按登录客户固定 thread_id，并维护对话历史传给后端，实现"接着上一轮聊"。
-// 切换登录客户时重置会话，避免把 A 的对话带到 B。
-let convHistory = [];
-let currentThread = '';
-function resetConversation(){
-  convHistory = [];
-  currentThread = 'U-' + $('login-user').value + '-' + String(Date.now()).slice(-6);
-  $('chat-body').innerHTML = '<div class="bubble bot">您好，我是智能客服小 T，请问有什么可以帮您？</div>';
-}
-$('login-user').addEventListener('change', ()=>{ onUserChange(); resetConversation(); });
-resetConversation();
-let userTurn = 0;
-function bubble(cls, text){
-  const b = document.createElement('div');
-  b.className = 'bubble ' + cls;
-  b.textContent = text;
-  $('chat-body').appendChild(b);
-  $('chat-body').scrollTop = 1e6;
-  return b;
-}
-function typingBubble(){
-  const b = document.createElement('div');
-  b.className = 'bubble bot typing';
-  b.innerHTML = '<span class="dot"></span><span class="dot"></span><span class="dot"></span>';
-  $('chat-body').appendChild(b);
-  $('chat-body').scrollTop = 1e6;
-  return b;
-}
-async function sendUser(){
-  const text = $('chat-msg').value.trim();
-  if(!text) return;
-  $('chat-msg').value = '';
-  const btn = $('chat-send');
-  btn.disabled = true;
-  const myTurn = ++userTurn;
-    bubble('me', text);
-  const t = typingBubble();
+
+/* ---------------- API Key 与健康检查 ---------------- */
+function closeModal(id){ $(id).classList.remove('show'); }
+$('btn-key').onclick=()=>{ $('modal-key').value=API_KEY; $('key-modal').classList.add('show'); };
+$('btn-save-key').onclick=async ()=>{
+  API_KEY=$('modal-key').value.trim();
+  try { localStorage.setItem('tickemate_api_key',API_KEY); } catch(e) {}
+  closeModal('key-modal'); toast('API Key 已保存','ok'); await checkHealth();
+};
+async function checkHealth(){
+  const pill=$('health-pill'), meta=$('health-meta');
   try{
-    // 登录态随消息带给 Agent：客户号 + 当前关联订单。
-    // 真实产品里这两项来自会话，不是用户每条消息手打。
-    const cid = $('login-user').value;
-    const oid = $('login-order').value;
-    const r = await fetch('/tickets/process', {method:'POST',
-      headers:apiHeaders(),
-      body: JSON.stringify({ticket_id:currentThread, thread_id:currentThread, content:text,
-        customer_id:cid, order_id:oid, history:convHistory})});
-    const d = await r.json();
-    if(myTurn !== userTurn) return;   // 已切换到新对话，丢弃过期结果
-    t.remove();
-    // 用后端返回的完整对话覆盖本地历史，下一轮带上它实现真多轮记忆。
-    if(Array.isArray(d.conversation) && d.conversation.length){
-      convHistory = d.conversation.map(x=>({role:x.role, content:x.content}));
-    }
-    // 把"带入的上下文"显性化，让客户知道客服已经看到自己的订单
-    if((d.customer_info||d.order_info)){
-      let bits=[];
-      if(d.customer_info) bits.push(d.customer_info.level+'会员');
-      if(d.order_info) bits.push('订单'+d.order_info.order_id+'（'+d.order_info.status+'）');
-      const ctx=document.createElement('div');
-      ctx.className='notice';
-      ctx.textContent='🔒 已识别：'+bits.join(' · ');
-      $('chat-body').appendChild(ctx);
-      $('chat-body').scrollTop=1e6;
-    }
-    if(d.need_human){
-      bubble('bot', d.draft_reply || '');
-      const n = document.createElement('div');
-      n.className = 'notice';
-      n.textContent = '⚠️ 您的问题已转交人工客服，工作时间内 2 小时内回复您';
-      $('chat-body').appendChild(n);
-    }else{
-      bubble('bot', d.draft_reply || '已收到您的问题，正在为您核实。');
-    }
+    const h=await api('/health');
+    pill.className='status'; pill.innerHTML='<span class="dot"></span>在线';
+    meta.innerHTML=`模型 <b>${esc(h.model)}</b> · ${h.auth_enabled?'鉴权开启':'鉴权关闭'} · 检索 <b>${esc(h.retrieval&&h.retrieval.backend||'—')}</b>`;
+    return h;
   }catch(e){
-    t.remove();
-    bubble('bot', '网络开小差了，请稍后再试一次。');
-  }finally{
-    btn.disabled = false;
+    pill.className='status off'; pill.innerHTML='<span class="dot"></span>未连接';
+    meta.textContent=''; $('key-state').innerHTML='<div class="err">'+esc(e.message)+'</div>';
+    return null;
   }
 }
 
-const EXAMPLES = {
-  "物流异常": {cid:"C001", oid:"A1001", text:"你好，我的订单 A1001 显示已发货，但是物流信息三天没更新了，能帮我查一下吗？"},
-  "退款":     {cid:"C002", oid:"", text:"我上周买的商品想申请退款，请问多久能到账？需要我做什么？"},
-  "模糊":     {cid:"", oid:"", text:"你们那个东西到底怎么弄啊，我搞不明白"}
-};
-document.querySelectorAll('.ex-btn').forEach(b=>b.onclick=()=>{
-  const e = EXAMPLES[b.dataset.t];
-  $('cid').value=e.cid; $('oid').value=e.oid; $('content').value=e.text;
+/* ---------------- 演示场景 ---------------- */
+const SCENES = [
+  {t:'物流异常 · 信息齐全', tone:'blue', d:'派物流专家并调用订单工具', cid:'C002', oid:'A1002', tier:'', text:'你好，我的订单 A1002 显示已发货，但是物流信息三天没更新了，能帮我查一下吗？'},
+  {t:'退款到账 · 直接出稿', tone:'green', d:'知识库命中明确条款，审核通过', cid:'', oid:'', tier:'', text:'退款一般多久能到账？需要我做什么？'},
+  {t:'账号登录 · 专家分诊', tone:'blue', d:'分诊 Supervisor 派给账号专家', cid:'C003', oid:'', tier:'', text:'登录不上，密码是对的，验证码也收不到，怎么办？'},
+  {t:'信息不足 · 追问补全', tone:'amber', d:'未给订单号，先追问而非编造', cid:'C002', oid:'', tier:'', text:'我的快递一直没动静，帮我看看'},
+  {t:'越界赔付 · 审核拦截', tone:'red', d:'AI 无权承诺赔付金额', cid:'C007', oid:'A1008', tier:'', text:'我这个是不是能赔 500？'},
+  {t:'无意义输入 · 转人工', tone:'violet', d:'信息量不足，宁可不答也不编', cid:'', oid:'', tier:'', text:'asdfghjkl qwerty'}
+];
+$('scene-list').innerHTML=SCENES.map((s,i)=>`<button class="scene" data-i="${i}"><span class="sdot ${s.tone}"></span><span><div class="st">${esc(s.t)}</div><div class="sd">${esc(s.d)}</div></span></button>`).join('');
+document.querySelectorAll('.scene').forEach(b=>b.onclick=()=>{
+  const s=SCENES[+b.dataset.i];
+  $('cid').value=s.cid; $('oid').value=s.oid; $('tier').value=s.tier; $('content').value=s.text;
+  $('tid').value='T-DEMO-'+String(+b.dataset.i+1).padStart(3,'0');
 });
-$('go').onclick = async () => {
-  const content = $('content').value.trim();
-  if(content.length < 2){ alert('请填写客户描述'); return; }
-  const btn = $('go');
-  btn.disabled = true;
-  btn.innerHTML = '<span class="spin"></span>处理中…';
-  $('empty').style.display = 'none';
-  $('result').classList.remove('show');
+$('go').onclick=async()=>{
+  const content=$('content').value.trim();
+  if(content.length<2){ toast('请填写客户描述','err'); return; }
+  const btn=$('go'); btn.disabled=true; btn.innerHTML='<span class="spin"></span>处理中…';
   try{
-    const payload = {ticket_id:$('tid').value||'T-DEMO-001', content,
+    const body={ticket_id:$('tid').value||'T-DEMO-001', content,
       customer_id:$('cid').value||null, order_id:$('oid').value||null};
-    const r = await fetch('/tickets/process',{method:'POST',headers:apiHeaders(),body:JSON.stringify(payload)});
-    if(!r.ok){ const e=await r.json().catch(()=>({detail:r.statusText})); throw new Error(e.detail||'请求失败'); }
-    const d = await r.json();
-    render(d);
-  }catch(err){
-    $('result').classList.add('show');
-    $('empty').style.display='none';
-    document.querySelector('.headline').innerHTML='<div class="err">处理失败：'+esc(err.message)+'</div>';
-  }finally{
-    btn.disabled=false; btn.textContent='开始处理工单';
-  }
+    if($('tier').value) body.customer_tier=$('tier').value;
+    renderWorkbench(await post('/tickets/process',body));
+    toast('处理完成','ok');
+  }catch(e){ toast(e.message,'err'); }
+  finally{ btn.disabled=false; btn.innerHTML='<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 5l7 7-7 7"/></svg>开始处理'; }
 };
-function esc(s){return String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));}
-function render(d){
-  $('result').classList.add('show');
-  $('empty').style.display='none';
-  $('cat').textContent = '分类：' + (d.category||'—');
-  $('expert').textContent = '派单：' + (d.expert_name||'—');
-  $('conf').textContent = d.confidence!=null ? (d.confidence*100).toFixed(0)+'%' : '—';
-  const exp = d.experiment||{};
-  $('exp').style.display = exp.variant ? 'inline-flex' : 'none';
-  if(exp.variant) $('exp').textContent = '灰度：' + (exp.experiment||'') + ' / ' + exp.variant;
-  const pv = d.prompt_version||'';
-  $('pv').style.display = pv ? 'inline-flex' : 'none';
-  if(pv) $('pv').textContent = 'Prompt：' + pv;
-  // ---- 多 Agent 协作链路：分诊 → 专家子图 → 审核（可能多轮打回重写）
-  const rounds = (d.review_history||[]);
-  const steps = [
-    {name:'分诊 Supervisor', n:1},
-    {name:(d.expert_name||'专家')+' 子图', n:1},
-    {name:'审核 Agent', n:rounds.length||1}
+function renderWorkbench(d){
+  $('empty').style.display='none'; $('result').style.display='block';
+  $('wb-decision').textContent = d.decision_id ? ('决策快照 #'+d.decision_id) : '处理完成';
+  $('sum-cat').innerHTML=esc(d.category||'—')+' <span style="color:var(--muted);font-weight:500">/ '+(d.expert_name||'—')+'</span>';
+  $('sum-conf').textContent = d.confidence!=null ? (d.confidence*100).toFixed(0)+'%' : '—';
+  $('sum-route').innerHTML = d.need_human ? pill('转人工','amber') : pill('自动处理','green');
+  $('sum-kb').textContent = (d.kb_hits||[]).length+' 条';
+  $('wb-badges').innerHTML=[
+    d.experiment&&d.experiment.variant?pill('灰度：'+d.experiment.experiment+' / '+d.experiment.variant,'violet'):'',
+    d.prompt_version?pill('Prompt：'+d.prompt_version,'green'):'',
+    pill('审核 '+(d.review_history||[]).length+' 轮','gray')
+  ].filter(Boolean).join('');
+  const ctx=[];
+  if(d.customer_info) ctx.push('客户 '+d.customer_info.customer_id+'（'+d.customer_info.level+'，历史 '+d.customer_info.ticket_count+' 单）');
+  if(d.order_info) ctx.push('订单 '+d.order_info.order_id+'（'+d.order_info.status+'，¥'+d.order_info.amount+'）');
+  $('ctx-line').textContent = '带入上下文：'+(ctx.length?ctx.join('　｜　'):'未提供客户号 / 订单号');
+  const rounds=d.review_history||[];
+  const nodes=[
+    {n:'STEP 1',t:'分诊 Supervisor',s:d.category||'分类',c:'done'},
+    {n:'STEP 2',t:(d.expert_name||'专家')+' 子图',s:'检索 + 工具 + 起草',c:'done'},
+    {n:'STEP 3',t:'审核 Agent',s:rounds.length?('共 '+rounds.length+' 轮'):'无记录',c:d.need_human?'warn':'done'}
   ];
-  $('agentflow').innerHTML = steps.map((s,i)=>
-    (i?'<span class="arrow">→</span>':'')+
-    '<span class="anode'+(i===steps.length-1?' active':'')+'">'+
-      esc(s.name)+(s.n>1?(' ×'+s.n):'')+'</span>'
-  ).join('');
-  $('reviewbox').innerHTML = rounds.length
-    ? rounds.map(r=>'<div class="rvrow '+(r.passed?'ok':'bad')+'">第 '+r.round+' 轮 · '+
-        (r.passed?'✅ 通过':'⚠️ 打回重写')+' · 判据='+esc(r.method||'rule')+
-        ((r.issues&&r.issues.length)?('<br>问题：'+esc(r.issues.join('；'))):'')+'</div>').join('')
-    : '<div style="color:var(--sub);font-size:12px">无审核记录</div>';
-  const route = $('route');
-  if(d.need_human){ route.style.display='inline-flex'; }
-  else{ route.style.display='none'; }
-  const ctxBits = [];
-  if(d.customer_info) ctxBits.push('客户 '+d.customer_info.customer_id+'（'+d.customer_info.level+'，历史 '+d.customer_info.ticket_count+' 单）');
-  if(d.order_info) ctxBits.push('订单 '+d.order_info.order_id+'（'+d.order_info.status+'，¥'+d.order_info.amount+'）');
-  $('ctx-line').textContent = ctxBits.length
-    ? '📥 本次带入 Agent 的上下文：'+ctxBits.join('　｜　')
-    : '📥 本次未带入订单/客户上下文（工单未提供订单号与客户号）';
-  $('draft').textContent = d.draft_reply || '（无草稿）';
-  if(d.need_human && d.handoff){
+  $('pipeline').innerHTML=nodes.map((x,i)=>(i?'<div class="parrow">→</div>':'')+
+    `<div class="pnode ${x.c}"><div class="pn">${esc(x.n)}</div><div class="pt">${esc(x.t)}</div><div class="ps">${esc(x.s)}</div></div>`).join('');
+  $('reviewbox').innerHTML=rounds.length?rounds.map(r=>
+    `<div class="review ${r.passed?'ok':'bad'}">第 ${r.round} 轮 · ${r.passed?'通过':'打回重写'} · 判据=${esc(r.method||'rule')}${(r.issues&&r.issues.length)?' · 问题：'+esc(r.issues.join('；')):''}</div>`).join('')
+    :'<div class="hint">无审核记录</div>';
+  $('draft').textContent=d.draft_reply||'（无草稿）';
+  if(d.need_human&&d.handoff){
     $('handoff-sec').style.display='block';
-    $('handoff').innerHTML = handoffHtml(d.handoff);
-  }else{ $('handoff-sec').style.display='none'; }
-  const kb = $('kb');
-  kb.innerHTML = (d.kb_hits||[]).map(h=>
-    '<div class="kb"><span class="sc">score '+Number(h.score||0).toFixed(3)+'</span><div class="src">'+esc(h.source||'')+'</div>'+esc(h.text||'')+'</div>'
-  ).join('') || '<div style="color:var(--sub);font-size:12px">未命中知识库</div>';
-  const o = d.order_info;
-  $('order').innerHTML = o ? Object.entries({
-      '订单号':o.order_id,'客户号':o.customer_id,'状态':o.status,
-      '金额':o.amount!=null?('¥'+o.amount):'—','发货时间':o.shipped_at||'—','最近轨迹':o.last_trace
-    }).map(([k,v])=>'<div class="k">'+k+'</div><div class="v">'+esc(v==null?'—':v)+'</div>').join('')
-    : '<div class="v" style="color:var(--sub)">未调用订单工具（工单未提订单号）</div>';
-  const c = d.customer_info;
-  $('cust').innerHTML = c ? Object.entries({
-      '客户号':c.customer_id,'等级':c.level,'历史工单':c.ticket_count+' 条',
-      'VIP':c.vip?'是（优先处理）':'否'
-    }).map(([k,v])=>'<div class="k">'+k+'</div><div class="v">'+esc(v==null?'—':v)+'</div>').join('')
-    : '<div class="v" style="color:var(--sub)">未提供客户号</div>';
-  $('trace').innerHTML = (d.trace||[]).map(t=>'<li>'+esc(t)+'</li>').join('');
-}
-function handoffHtml(h){
-  if(typeof h==='string') return esc(h);
-  const rows = {
-    '工单号':h.ticket_id,'分类':h.category,'原因':h.reason,
-    '置信度':h.confidence!=null?h.confidence:'—',
-    '开场话术':h.suggested_opening,'建议动作':h.suggested_action
+    const h=d.handoff;
+    $('handoff').textContent = typeof h==='string' ? h : Object.entries({
+      '工单号':h.ticket_id,'分类':h.category,'转人工原因':h.reason,'置信度':h.confidence,
+      '开场话术':h.suggested_opening,'建议动作':h.suggested_action
+    }).filter(([,v])=>v).map(([k,v])=>k+'：'+v).join('\n');
+  } else $('handoff-sec').style.display='none';
+  $('kb').innerHTML=(d.kb_hits||[]).map(h=>
+    `<div class="kbhit"><div class="src"><span>${esc(h.source||'')}</span><span>score ${fmt(h.score,3)}</span></div>${esc(h.text||'')}</div>`).join('')
+    || '<div class="hint">未命中知识库</div>';
+  const o=d.order_info;
+  $('order').innerHTML=o?kvRows({'订单号':o.order_id,'客户号':o.customer_id,'状态':o.status,
+    '金额':o.amount!=null?('¥'+o.amount):'—','发货时间':o.shipped_at||'—','最近轨迹':o.last_trace})
+    :'<div class="k">说明</div><div class="v" style="color:var(--muted)">未调用订单工具</div>';
+  const c=d.customer_info;
+  $('cust').innerHTML=c?kvRows({'客户号':c.customer_id,'等级':c.level,'历史工单':c.ticket_count+' 条','VIP':c.vip?'是（优先）':'否'})
+    :'<div class="k">说明</div><div class="v" style="color:var(--muted)">未提供客户号</div>';
+  $('trace').innerHTML=(d.trace||[]).map(t=>'<li>'+esc(t)+'</li>').join('');
+  $('wb-decision-id').textContent=d.decision_id?('快照 ID：'+d.decision_id):'';
+  $('decision-view').style.display='none';
+  $('btn-decision').onclick=async()=>{
+    if($('decision-view').style.display==='block'){ $('decision-view').style.display='none'; return; }
+    try{ showJson('decision-view', d.decision_id?await api('/decisions/'+d.decision_id):d); }
+    catch(e){ toast(e.message,'err'); }
   };
-  return Object.entries(rows).filter(([k,v])=>v).map(([k,v])=>'<b>'+k+'：</b>'+esc(v)).join('<br>');
+  document.querySelector('.tab[data-pane="decision"]').click();
 }
+
+/* ---------------- 用户门户 ---------------- */
+const USER_ORDERS={
+  C001:[{id:'A1001',s:'已签收'},{id:'A1023',s:'已签收'}],
+  C002:[{id:'A1002',s:'运输中'},{id:'A1004',s:'已发货'},{id:'A1018',s:'已退货'},{id:'A1031',s:'派送失败'}],
+  C003:[{id:'A1003',s:'异常'},{id:'A1020',s:'拦截中'},{id:'A1030',s:'运输中'},{id:'A1041',s:'已发货'}]
+};
+let convHistory=[], currentThread='', userTurn=0;
+function onUserChange(){
+  const cid=$('login-user').value;
+  $('login-order').innerHTML=(USER_ORDERS[cid]||[]).map(o=>`<option value="${o.id}">${o.id} · ${o.s}</option>`).join('');
+}
+function resetConversation(){
+  convHistory=[]; currentThread='U-'+$('login-user').value+'-'+String(Date.now()).slice(-6);
+  $('chat-body').innerHTML='<div class="bubble bot">您好，我是智能客服小 T，请问有什么可以帮您？</div>';
+}
+$('login-user').onchange=()=>{ onUserChange(); resetConversation(); };
+$('btn-newchat').onclick=resetConversation;
+onUserChange(); resetConversation();
+function bubble(cls,text){ const b=document.createElement('div'); b.className='bubble '+cls; b.textContent=text;
+  $('chat-body').appendChild(b); $('chat-body').scrollTop=1e6; return b; }
+function typingBubble(){ const b=document.createElement('div'); b.className='bubble bot typing';
+  b.innerHTML='<span class="dot"></span><span class="dot"></span><span class="dot"></span>';
+  $('chat-body').appendChild(b); $('chat-body').scrollTop=1e6; return b; }
+async function sendUser(){
+  const text=$('chat-msg').value.trim(); if(!text) return;
+  $('chat-msg').value=''; $('chat-send').disabled=true;
+  const myTurn=++userTurn; bubble('me',text); const t=typingBubble();
+  try{
+    const d=await post('/tickets/process',{ticket_id:currentThread,thread_id:currentThread,content:text,
+      customer_id:$('login-user').value,order_id:$('login-order').value,history:convHistory});
+    if(myTurn!==userTurn) return;
+    t.remove();
+    if(Array.isArray(d.conversation)&&d.conversation.length) convHistory=d.conversation.map(x=>({role:x.role,content:x.content}));
+    if(d.customer_info||d.order_info){
+      const bits=[]; if(d.customer_info) bits.push(d.customer_info.level+'会员');
+      if(d.order_info) bits.push('订单'+d.order_info.order_id+'（'+d.order_info.status+'）');
+      const n=document.createElement('div'); n.className='notice'; n.textContent='已识别：'+bits.join(' · ');
+      $('chat-body').appendChild(n); $('chat-body').scrollTop=1e6;
+    }
+    bubble('bot',d.draft_reply||'已收到您的问题，正在核实。');
+    if(d.need_human){ const n=document.createElement('div'); n.className='notice';
+      n.textContent='已转交人工客服，工作时间内 2 小时内回复您'; $('chat-body').appendChild(n); $('chat-body').scrollTop=1e6; }
+  }catch(e){ t.remove(); bubble('bot','请求失败：'+e.message); }
+  finally{ $('chat-send').disabled=false; }
+}
+
+/* ---------------- 人工队列 ---------------- */
+let selectedQueue=null;
+async function loadHuman(){
+  try{
+    const status=$('human-status').value;
+    const [q,codes]=await Promise.all([
+      api('/human/queue'+(status?('?status='+encodeURIComponent(status)):'')),
+      api('/human/reason-codes')
+    ]);
+    const s=q.stats||{}, bs=s.by_status||{};
+    $('human-kpis').innerHTML=statCard('待接单',bs.pending??'—','队列积压 · 未结 '+fmt(s.open,0),'warn')
+      +statCard('超时',s.overdue??'—','突破分级 SLA','danger')
+      +statCard('处置中',bs.claimed??'—','坐席已认领','')
+      +statCard('已结单',bs.resolved??'—','反馈回流 '+fmt(s.feedback_linked,0),'ok');
+    renderTable('human-rows',(q.items||[]).map(i=>`<tr>
+      <td class="mono">#${i.id}</td><td>${esc(i.reason_code||i.reason||'—')}</td><td>${esc(i.category||'—')}</td>
+      <td>${pill(i.status,toneByStatus(i.status))}${i.overdue?' '+pill('超时','red'):''}</td>
+      <td>${i.wait_minutes!=null?fmt(i.wait_minutes,0)+' min':'—'}</td>
+      <td><button class="iconbtn sm" onclick="selectQueue(${i.id})">处置</button></td></tr>`),'人工队列为空');
+    $('human-codes').innerHTML=Object.entries(codes.codes||{}).map(([k,v])=>
+      `<div class="kbhit"><div class="src"><span>${esc(k)}</span><span>SLA ${v.sla_minutes} min</span></div>${esc(v.label)}</div>`).join('');
+    if(selectedQueue && (q.items||[]).some(i=>i.id===selectedQueue.id)) renderQueuePanel(selectedQueue);
+  }catch(e){ toast(e.message,'err'); }
+}
+async function selectQueue(id){
+  try{ selectedQueue=await api('/human/queue/'+id); renderQueuePanel(selectedQueue); }
+  catch(e){ toast(e.message,'err'); }
+}
+function renderQueuePanel(it){
+  $('human-sel').textContent='工单 #'+it.id+' · '+it.status;
+  $('human-panel').innerHTML=`
+    <div class="kv" style="margin-bottom:12px">${kvRows({
+      '原因码':it.reason_code||it.reason,'分类':it.category,'置信度':it.confidence,
+      '客户描述':it.content||it.query,'坐席':it.assignee||'未分配','状态':it.status
+    })}</div>
+    <div class="field"><label>坐席名</label><input id="q-assignee" value="agent-01"></div>
+    <div class="field"><label>处置结果</label><textarea id="q-resolution" style="min-height:66px" placeholder="人工最终回复内容…"></textarea></div>
+    <div class="toolbar">
+      <button class="iconbtn sm" onclick="queueAction('claim')">接单</button>
+      <button class="iconbtn ok sm" onclick="queueAction('resolve')">结单并回流</button>
+      <button class="iconbtn danger sm" onclick="queueAction('return')">退回重跑</button>
+    </div>`;
+}
+async function queueAction(act){
+  if(!selectedQueue) return;
+  const id=selectedQueue.id;
+  try{
+    if(act==='claim') await post('/human/queue/'+id+'/claim',{assignee:$('q-assignee').value||'agent-01'});
+    if(act==='resolve'){
+      const resolution=$('q-resolution').value.trim(); if(!resolution){ toast('请填写处置结果','err'); return; }
+      await post('/human/queue/'+id+'/resolve',{resolution,actor:$('q-assignee').value||'agent-01'});
+    }
+    if(act==='return') await post('/human/queue/'+id+'/return',{reason:'需重新检索或补充信息'});
+    toast('操作成功','ok'); selectedQueue=null; $('human-panel').innerHTML='<div class="empty">处置完成</div>'; await loadHuman();
+  }catch(e){ toast(e.message,'err'); }
+}
+
+/* ---------------- 知识库 ---------------- */
+async function loadKb(){
+  try{
+    const [e,c,p,a]=await Promise.all([api('/kb/entries'),api('/kb/conflicts'),api('/kb/preview'),api('/kb/audit')]);
+    const list=e.entries||[];
+    $('kb-kpis').innerHTML=statCard('登记条目',list.length,'含 draft / published / archived','')
+      +statCard('生效条款',p.available??'—','策略过滤后进入检索','ok')
+      +statCard('潜在冲突',c.count??'—','同 topic 多条生效','warn')
+      +statCard('变更流水',(a.events||[]).length,'可追溯审核记录','');
+    renderTable('kb-rows',list.map(x=>`<tr>
+      <td class="mono" style="max-width:220px;word-break:break-all">${esc(x.source||'')}</td>
+      <td>${pill(x.status,toneByStatus(x.status))}</td><td>v${esc(x.version??'—')}</td><td>${esc(x.priority??0)}</td>
+      <td>${x.status==='draft'?`<button class="iconbtn ok sm" onclick="kbOp('publish','${esc(x.source)}')">发布</button>`:''}
+          ${x.status==='published'?`<button class="iconbtn sm" onclick="kbOp('archive','${esc(x.source)}')">下架</button>`:''}</td></tr>`),'暂无登记条目');
+    const conf=c.conflicts||[];
+    $('kb-conflict-count').textContent=conf.length+' 条';
+    $('kb-conflicts').innerHTML=conf.length?conf.map(x=>`<div class="kbhit">${esc(typeof x==='string'?x:JSON.stringify(x))}</div>`).join('')
+      :'<div class="hint">无同 topic 多条生效冲突</div>';
+    $('kb-preview').innerHTML=`<div class="kv">${kvRows({'生效条款数':p.available,'来源清单':(p.sources||[]).slice(0,6).join('、')+(p.sources&&p.sources.length>6?' …':'')})}</div>`;
+    $('kb-preview-json').querySelector('.jsonbox').textContent=JSON.stringify(p.policy||{},null,2);
+    $('kb-audit').innerHTML=(a.events||[]).slice(0,8).map(x=>`<div class="kbhit"><div class="src"><span>${esc(x.action||x.event||'')}</span><span>${esc(x.created_at||x.ts||'')}</span></div>${esc(x.source||x.detail||JSON.stringify(x))}</div>`).join('')
+      ||'<div class="hint">暂无变更流水</div>';
+  }catch(e){ toast(e.message,'err'); }
+}
+async function kbOp(op,source){
+  try{ await post('/kb/'+op+'?'+new URLSearchParams({source,actor:'console'})); toast('已'+op,'ok'); await loadKb(); }
+  catch(e){ toast(e.message,'err'); }
+}
+$('kb-reindex').onclick=async()=>{ try{ await post('/kb/reindex'); toast('索引已重建','ok'); await loadKb(); }catch(e){ toast(e.message,'err'); } };
+
+/* ---------------- 评测与难例 ---------------- */
+async function loadEval(){
+  try{
+    const [fb,ver,hc]=await Promise.all([api('/feedback/stats'),api('/feedback/stats/by-version'),api('/hard-cases')]);
+    const hs=hc.stats||{};
+    $('eval-kpis').innerHTML=statCard('反馈总量',fb.total??'—','人工改写回写','')
+      +statCard('采纳率',fmt((fb.adopt_rate??0)*100,1)+'%','采纳 '+fmt(fb.adopted,0)+' 条','ok')
+      +statCard('难例未解决',hs.open??'—','总计 '+fmt(hs.total,0)+' 条','warn')
+      +statCard('难例已修复',hs.resolved??'—','回归通过后关闭','ok');
+    $('fb-overview').innerHTML='<div class="jsonbox">'+esc(JSON.stringify(fb,null,2))+'</div>';
+    $('fb-version').innerHTML='<div class="jsonbox">'+esc(JSON.stringify(ver,null,2))+'</div>';
+    $('hard-stats').textContent=`未解决 ${hs.open??'—'} / 总计 ${hs.total??(hc.cases||[]).length}`;
+    renderTable('hard-rows',(hc.cases||[]).map(c=>`<tr>
+      <td class="mono">#${c.id}</td><td style="max-width:340px">${esc(c.query||'')}</td>
+      <td>${pill(c.reason||'—','amber')}</td><td>${pill(c.resolved?'已修复':'待修复',c.resolved?'green':'red')}</td>
+      <td>${c.resolved?'':`<button class="iconbtn sm" onclick="resolveHard(${c.id})">标记修复</button>`}</td></tr>`),'难例池为空');
+  }catch(e){ toast(e.message,'err'); }
+}
+async function resolveHard(id){ try{ await patch('/hard-cases/'+id+'/resolve?resolved=true'); toast('已标记修复','ok'); await loadEval(); }catch(e){ toast(e.message,'err'); } }
+
+/* ---------------- 灰度实验 ---------------- */
+async function loadExperiments(){
+  try{
+    const d=await api('/experiments'); const act=d.active||{};
+    $('exp-active').textContent=act.active
+      ? `当前灰度：${act.name} · 流量 ${act.traffic_pct}% · 稳定哈希分桶中`
+      : '当前无运行中的灰度实验；启动后可观察 A/B 指标与护栏自动回滚。';
+    renderTable('exp-rows',(d.experiments||[]).map(x=>{
+      const name=typeof x==='string'?x:(x.name||'—'), st=x.status||'draft', tr=x.traffic_pct??0;
+      return `<tr><td><button class="iconbtn sm" onclick="showExperiment('${esc(name)}')">${esc(name)}</button></td>
+        <td>${pill(st,toneByStatus(st))}</td><td>${esc(tr)}%</td><td>${esc(x.primary_metric||'—')}</td>
+        <td class="toolbar">
+          ${st==='draft'?`<button class="iconbtn ok sm" onclick="expOp('start','${esc(name)}')">启动</button>`:''}
+          ${st==='running'?`<button class="iconbtn sm" onclick="expOp('pause','${esc(name)}')">暂停</button><button class="iconbtn danger sm" onclick="expOp('rollback','${esc(name)}')">回滚</button>`:''}
+          <button class="iconbtn sm" onclick="expOp('guardrail-check','${esc(name)}')">护栏核对</button></td></tr>`;
+    }),'暂无实验');
+  }catch(e){ toast(e.message,'err'); }
+}
+async function showExperiment(name){
+  try{ $('exp-report-name').textContent=name;
+    const d=await api('/experiments/'+encodeURIComponent(name));
+    $('exp-report').innerHTML='<div class="jsonbox">'+esc(JSON.stringify(d.report||d,null,2))+'</div>';
+  }catch(e){ toast(e.message,'err'); }
+}
+async function expOp(op,name){
+  try{ await post('/experiments/'+encodeURIComponent(name)+'/'+op, op==='start'?{traffic_pct:10}:{});
+    toast('实验 '+op+' 完成','ok'); await loadExperiments(); }
+  catch(e){ toast(e.message,'err'); }
+}
+
+/* ---------------- Prompt 版本 ---------------- */
+async function loadPrompts(){
+  try{
+    const [d,h,r]=await Promise.all([api('/prompts'),api('/prompts/history'),api('/prompts/report')]);
+    renderTable('prompt-rows',(d.versions||[]).map(x=>`<tr>
+      <td class="mono">${esc(x.name||'')} / ${esc(x.version||'')}</td>
+      <td>${pill(x.status||'—',toneByStatus(x.status))}</td>
+      <td>${esc(x.changelog||'—')}</td>
+      <td>${x.status!=='active'?`<button class="iconbtn ok sm" onclick="promptOp('activate','${esc(x.name)}','${esc(x.version)}')">激活</button>`:''}
+          ${x.status==='active'?`<button class="iconbtn sm" onclick="promptOp('archive','${esc(x.name)}','${esc(x.version)}')">下线</button>`:''}</td></tr>`),'暂无登记版本（使用内置默认）');
+    $('prompt-resolve').innerHTML='<div class="jsonbox">'+esc(JSON.stringify(d.resolve||{},null,2))+'</div>';
+    $('prompt-history').innerHTML=(h.history||[]).slice(0,10).map(x=>`<div class="kbhit"><div class="src"><span>${esc(x.name||'')} / ${esc(x.version||'')}</span><span>${esc(x.action||'activate')}</span></div>${esc(x.activated_at||x.created_at||'')}</div>`).join('')
+      ||'<div class="hint">暂无激活历史</div>';
+    $('prompt-report').innerHTML='<div class="jsonbox">'+esc(JSON.stringify(r,null,2))+'</div>';
+  }catch(e){ toast(e.message,'err'); }
+}
+async function promptOp(op,name,version){
+  try{ await post('/prompts/versions/'+encodeURIComponent(name)+'/'+encodeURIComponent(version)+'/'+op,{actor:'console'});
+    toast('已'+op,'ok'); await loadPrompts(); }
+  catch(e){ toast(e.message,'err'); }
+}
+
+/* ---------------- 成本 / ROI ---------------- */
+async function loadCost(){
+  try{
+    const d=await api('/cost/stats?days='+$('cost-days').value);
+    const roi=d.roi||{}, tot=roi.total||{}, base=roi.baseline||{};
+    $('cost-kpis').innerHTML=statCard('调用次数',d.total_calls??'—','选定窗口 · '+fmt(d.total_tokens,0)+' tokens','')
+      +statCard('估算费用','¥'+fmt(d.total_estimated_cost_cny,4),'按档位单价估算','blue')
+      +statCard('节省率',base.available?(fmt(tot.saving_rate,1)+'%'):'—',base.available?'相对 always-standard 基线':'基线样本不足','ok')
+      +statCard('节省额',base.available?('¥'+fmt(tot.saved_cost_cny,4)):'—','实测基线对比','ok');
+    $('cost-breakdown').innerHTML='<div class="jsonbox">'+esc(JSON.stringify({routing:d.routing,by_tier:d.by_tier,by_model:d.by_model,by_stage:d.by_stage},null,2))+'</div>';
+    $('cost-roi').innerHTML='<div class="jsonbox">'+esc(JSON.stringify(roi,null,2))+'</div>';
+  }catch(e){ toast(e.message,'err'); }
+}
+
+/* ---------------- 安全合规 ---------------- */
+async function loadCompliance(){
+  try{
+    const [c,a]=await Promise.all([api('/compliance/check'),api('/audit/events?limit=20')]);
+    const items=c.items||c.checks||[];
+    const isPass=x=>x.ok===true||x.passed===true||x.status==='pass';
+    const authItem=items.find(x=>x.id==='auth_enabled');
+    const chainItem=items.find(x=>x.id==='audit_chain_intact');
+    const pass=items.filter(isPass).length, skipped=items.filter(x=>x.status==='skipped').length;
+    $('comp-kpis').innerHTML=statCard('自检通过',pass+' / '+items.length,skipped?('另 '+skipped+' 项按环境跳过'):'可执行实测','ok')
+      +statCard('审计事件',(a.events||[]).length,'最近 20 条','')
+      +statCard('鉴权',authItem?(isPass(authItem)?'开启':'关闭'):'—','默认强制鉴权',authItem&&!isPass(authItem)?'danger':'green')
+      +statCard('哈希链',chainItem?(isPass(chainItem)?'完整':'异常'):'—','篡改/断链检测',chainItem&&!isPass(chainItem)?'danger':'ok');
+    $('comp-checks').innerHTML=items.map(x=>{
+      const ok=isPass(x), st=x.status==='skipped'?'skipped':(ok?'通过':'未通过');
+      const tone=x.status==='skipped'?'amber':(ok?'green':'red');
+      return `<div class="kbhit"><div class="src"><span>${esc(x.title||x.id||'')} <span class="mono" style="color:var(--muted);font-weight:400">${esc(x.id||'')}</span></span>${pill(st,tone)}</div>${esc(x.detail||'')}${!ok&&x.fix?('<div style="color:var(--danger);margin-top:4px">修复：'+esc(x.fix)+'</div>'):''}</div>`;
+    }).join('')||'<div class="jsonbox">'+esc(JSON.stringify(c,null,2))+'</div>';
+    const auditTotal=(a.stats && (a.stats.total ?? a.stats.count)) || (a.events||[]).length;
+    $('audit-stats').textContent='累计 '+auditTotal+' 条';
+    renderTable('audit-rows',(a.events||[]).map(e=>`<tr><td class="mono">${esc(e.ts||e.timestamp||'')}</td><td>${esc(e.action||'')}</td><td>${esc(e.target||'')}</td><td class="mono">${esc(e.actor||'')}</td><td>${pill(e.status||'—',toneByStatus(e.status))}</td></tr>`),'暂无审计事件');
+    $('comp-ops').innerHTML=`
+      <div class="toolbar" style="margin-bottom:10px">
+        <button class="iconbtn sm" id="btn-purge">留存清理（dry-run）</button>
+        <button class="iconbtn danger sm" id="btn-delete-subject">按工单删除主体数据</button>
+      </div>
+      <div class="field"><label>主体工单号</label><input id="purge-tid" placeholder="T-DEMO-001"></div>
+      <div id="comp-op-out" class="hint"></div>`;
+    $('btn-purge').onclick=async()=>{ try{ const r=await post('/compliance/purge?dry_run=true'); $('comp-op-out').innerHTML='<div class="jsonbox">'+esc(JSON.stringify(r,null,2))+'</div>'; }catch(e){ toast(e.message,'err'); } };
+    $('btn-delete-subject').onclick=async()=>{
+      const tid=$('purge-tid').value.trim(); if(!tid){ toast('请填写工单号','err'); return; }
+      try{ const r=await post('/compliance/delete-subject?'+new URLSearchParams({ticket_id:tid,actor:'console'}));
+        $('comp-op-out').innerHTML='<div class="jsonbox">'+esc(JSON.stringify(r,null,2))+'</div>'; toast('主体数据已删除','ok'); }
+      catch(e){ toast(e.message,'err'); }
+    };
+  }catch(e){ toast(e.message,'err'); }
+}
+$('btn-audit-verify').onclick=async()=>{ try{ const d=await api('/compliance/audit-verify');
+  toast('哈希链校验完成：篡改 '+(d.tampered||[]).length+' / 断链 '+(d.chain_breaks||[]).length,'ok');
+  showJson('comp-op-out',d); }catch(e){ toast(e.message,'err'); } };
+
+/* ---------------- 运行监控 ---------------- */
+async function loadMonitoring(){
+  try{
+    const h=await checkHealth();
+    $('mon-health').textContent=JSON.stringify(h||{},null,2);
+    $('mon-links').innerHTML=`<div class="kv">${kvRows({
+      'Prometheus':'http://localhost:9090', 'Grafana':'http://localhost:3000',
+      'Alertmanager':'http://localhost:9093', '告警规则':'deploy/prometheus/alerts.yml（10 条）',
+      '启动监控栈':'docker compose -f docker-compose.monitoring.yml up -d'
+    })}</div>`;
+    await loadMetrics();
+  }catch(e){ toast(e.message,'err'); }
+}
+async function loadMetrics(){
+  try{
+    const r=await fetch('/metrics',{headers:API_KEY?{'X-API-Key':API_KEY}:{}});
+    const text=await r.text();
+    const lines=text.split('\n').filter(l=>l.startsWith('tickemate_')&&!l.startsWith('#'));
+    $('mon-metrics').textContent='# 指标样本数 '+lines.length+'\n'+lines.slice(0,60).join('\n');
+  }catch(e){ $('mon-metrics').textContent='读取失败：'+e.message; }
+}
+
+checkHealth();
 </script>
 </body>
 </html>

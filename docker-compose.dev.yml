@@ -5,7 +5,7 @@
 #
 # 同步的是什么：
 #   宿主机项目文件夹  ⇄  容器内 /app 下的运行代码（bind mount，实时）
-#   - 你改本地 src/、ui/、scripts/、eval/、data/kb/ → 容器内立刻是同一个文件
+#   - 你改本地 src/、ui/、web/、scripts/、eval/、data/kb/ → 容器内立刻是同一个文件
 #   - api(uvicorn --reload) / ui(Streamlit runOnSave) 检测到变化自动重载
 #   - 容器写回宿主机的只有 data/ 与 logs/（运行数据），不会覆盖源码
 #
@@ -51,6 +51,7 @@ services:
     volumes:
       - ./src:/app/src
       - ./ui:/app/ui
+      - ./web:/app/web
       - ./data:/app/data
       - ./logs:/app/logs
       - ./scripts:/app/scripts

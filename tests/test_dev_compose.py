@@ -21,6 +21,8 @@ def test_dev_mounts_source_into_both_services():
         vols = dev["services"][svc]["volumes"]
         assert "./src:/app/src" in vols
         assert "./ui:/app/ui" in vols
+    # 主演示页 web/demo.html 由 api 的 FileResponse 实时读盘，必须热挂载
+    assert "./web:/app/web" in dev["services"]["api"]["volumes"]
 
 
 def test_dev_enables_hot_reload_with_polling_for_windows_mounts():
