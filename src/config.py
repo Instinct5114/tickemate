@@ -71,7 +71,12 @@ class Settings:
     # ---- 安全合规（第⑦项）：鉴权默认开，白名单不为空才允许启动
     auth_enabled: bool = _b("AUTH_ENABLED", True)
     api_keys: str = os.getenv("API_KEYS", "")          # 逗号分隔的白名单
-    demo_api_key: str = os.getenv("DEMO_API_KEY", "")  # 演示页专用 key（开启鉴权时前端带上）
+    demo_api_key: str = os.getenv("DEMO_API_KEY", "")  # 演示控制台服务端签发会话所用凭据（前端不可见）
+    # 服务端会话（前端零密钥）：GET / 自动下发 HttpOnly Cookie，浏览器不接触 API_KEYS
+    session_enabled: bool = _b("SESSION_ENABLED", True)
+    session_secret: str = os.getenv("SESSION_SECRET", "")  # 留空则从服务端白名单派生
+    session_ttl: int = int(os.getenv("SESSION_TTL", "28800"))
+    cookie_secure: bool = _b("COOKIE_SECURE", False)       # HTTPS 部署时打开
     # CORS 不默认通配：只允许本机演示页来源，生产用 CORS_ALLOW_ORIGINS 显式配置
     cors_allow_origins: str = os.getenv(
         "CORS_ALLOW_ORIGINS", "http://127.0.0.1:8000,http://127.0.0.1:8501"

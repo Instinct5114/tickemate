@@ -15,7 +15,7 @@ scripts\dev_sync.bat start
 # 打开 http://localhost:8000/
 ```
 
-若 `.env` 开启了 `AUTH_ENABLED=1`（默认），点页面右上角 **「API Key」** 填入 `API_KEYS` 中的任意一把，页面会把 `X-API-Key` 带到所有请求；留空直接提交会看到 `401 鉴权失败`，这本身就是一个可演示的安全点。
+若 `.env` 开启了 `AUTH_ENABLED=1`（默认），**无需在页面填写任何 API Key**：打开 `http://localhost:8000/` 时服务端自动签发 HttpOnly 会话 Cookie，浏览器通过同源 Cookie 完成鉴权，前端代码与 localStorage 都不接触密钥。程序化调用（CI / SDK / 验收脚本）仍可走 `X-API-Key`；点右上角「退出」可吊销会话并清除 Cookie。
 
 **推荐演示模式**：`USE_LLM=0`（离线兜底，稳定可复现、零费用）+ `EMBEDDING_BACKEND=keyword`（或已配千问 key 时用 `hybrid`）。若现场要用真实 DeepSeek，把 `USE_LLM=1` 并填 `DEEPSEEK_API_KEY`，此时部分用例的草稿措辞会变化，但**契约与业务口径不会变**。
 
@@ -32,7 +32,7 @@ python3.11 scripts/verify_interview_demo.py
 1. **业务主线**：工单进来 → 分诊 Supervisor → 5 个专家子图 → 生成/审核分离（可打回）→ 自动回复 / 追问 / 转人工。
 2. **工程主线**：10 项企业级改造逐一落地，不是 PPT 概念，全都有接口、有实测、有前端入口。
 3. **质量主线**：234 条分层测试集 + 难例闭环 + 诚实披露边界，而不是"挑几条跑通"。
-4. **成本与安全主线**：三档模型路由、ROI 基线、API Key、限流、PII 脱敏、审计哈希链、留存删除。
+4. **成本与安全主线**：三档模型路由、ROI 基线、服务端 HttpOnly 会话与 API Key 双轨鉴权、限流、PII 脱敏、审计哈希链、留存删除。
 
 ---
 
@@ -56,10 +56,9 @@ python3.11 scripts/verify_interview_demo.py
 
 ### 幕 0 · 顶栏与鉴权（1 分钟）
 
-- **操作**：先看顶栏状态灯与模型信息；点右上角「API Key」→ 清空保存 → 在工作台随便填一句「退款多久到账」点「开始处理」。
-- **看到**：红色提示 `401 鉴权失败`。
-- **讲解**：`AUTH_ENABLED=1` 是默认配置，空白名单时服务直接拒绝启动；Key 在库里只留 SHA-256 指纹，审计日志不记明文。
-- **随后**：填回 Key，状态灯变绿。
+- **操作**：打开首页后看顶栏状态灯与「会话鉴权」标识；用浏览器 DevTools → Application → Cookies 查看 `tickemate_session` 为 `HttpOnly / SameSite=Lax`；点右上角「退出」再刷新，或用 curl 不带凭据直接调 `POST /tickets/process`。
+- **看到**：退出后会话被服务端吊销，无凭据接口返回 `401 无效或缺失的 API Key`；重新打开首页即自动签发新会话。
+- **讲解**：`AUTH_ENABLED=1` 是默认配置，空白名单时服务直接拒绝启动；浏览器端零密钥（不落 localStorage、不出现在 JS 与 Network 明文里），程序化调用走 `X-API-Key`，库里只留 SHA-256 指纹，审计日志不记明文；写请求还做同源 Origin 校验防 CSRF。
 
 ### 幕 1 · 工单工作台：自动处理与多 Agent 分诊（5 分钟）
 

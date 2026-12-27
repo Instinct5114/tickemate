@@ -15,7 +15,7 @@ from typing import Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 
 from . import __version__, audit
 from .audit import record_event as audit_record
@@ -39,8 +39,9 @@ from .metrics import inc as metric_inc, render as render_metrics
 from .pii import mask_pii
 from .rag import get_kb, load_kb_chunks_managed, rebuild_index
 from .schema import ExperimentIn, HealthOut, PromptVersionIn, TicketIn, TicketOut
-from .security import (auth_info, client_ip_hash, guard, limiter_info,
+from .security import (allowed_keys, auth_info, client_ip_hash, guard, limiter_info,
                        validate_auth_config)
+from .session import SESSION_COOKIE, cookie_kwargs, issue_session, revoke_session, session_from_request, verify_session
 from .storage import storage_info
 from .tools import ALL_TOOLS
 
@@ -71,7 +72,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[o.strip() for o in settings.cors_allow_origins.split(",") if o.strip()],
-    allow_credentials=False,
+    allow_credentials=True,
     allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "X-API-Key", "Authorization"],
 )
@@ -147,13 +148,27 @@ def prometheus_metrics() -> str:
 
 
 @app.get("/", response_class=HTMLResponse)
-def demo_home():
+def demo_home(request: Request):
     """单端口演示首页：打开根路径即可交互体验整条 Agent 链路。
 
     用 FileResponse 从磁盘实时读 web/demo.html：改样式不必重编 Python/重启容器。
+    前端零密钥：鉴权开启时由服务端下发 HttpOnly 会话 Cookie，浏览器不接触 API_KEYS。
     """
     from .demo_page import demo_html_path
-    return FileResponse(demo_html_path(), media_type="text/html")
+    response = FileResponse(demo_html_path(), media_type="text/html")
+    if settings.auth_enabled and settings.session_enabled and allowed_keys():
+        if not verify_session(session_from_request(request)):
+            response.set_cookie(value=issue_session(), **cookie_kwargs())
+    return response
+
+
+@app.post("/session/logout")
+def session_logout(request: Request, _=Depends(guard)):
+    """退出控制台会话：服务端吊销令牌并清除 HttpOnly Cookie。"""
+    revoke_session(session_from_request(request))
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(key=SESSION_COOKIE, path="/")
+    return resp
 
 
 def _build_info() -> dict:

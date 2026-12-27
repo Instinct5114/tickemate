@@ -177,13 +177,17 @@ def test_api_auth_audit_and_compliance_endpoints(isolated_db, monkeypatch):
 
 
 def test_compliance_contracts_across_config_and_frontends():
-    """默认开鉴权、前端带 key、一键联调脚本覆盖全链路，防止后续回退。"""
+    """默认开鉴权、前端零密钥（HttpOnly 会话）、一键联调脚本覆盖全链路，防止回退。"""
     env = (ROOT / ".env.example").read_text(encoding="utf-8")
     assert "AUTH_ENABLED=1" in env
     assert "API_KEYS=change-me-in-prod" in env
+    assert "SESSION_ENABLED=1" in env
     assert "CORS_ALLOW_ORIGINS=http://127.0.0.1:8000,http://127.0.0.1:8501" in env
     assert "DATA_RETENTION_DAYS=90" in env and "AUDIT_RETENTION_DAYS=365" in env
-    assert "X-API-Key" in (ROOT / "web" / "demo.html").read_text(encoding="utf-8")
+    page = (ROOT / "web" / "demo.html").read_text(encoding="utf-8")
+    for forbidden in ("X-API-Key", "localStorage", "modal-key", "tickemate_api_key"):
+        assert forbidden not in page, f"前端不得接触 API Key：{forbidden}"
+    assert "btn-logout" in page
     assert "X-API-Key" in (ROOT / "ui" / "app.py").read_text(encoding="utf-8")
     script = (ROOT / "scripts" / "verify_compliance.py").read_text(encoding="utf-8")
     for kw in ("401", "/compliance/check", "/audit/events",

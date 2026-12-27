@@ -298,7 +298,7 @@ tr:last-child td{border-bottom:0}tbody tr:hover{background:#fafbfe}
       <div class="top-spacer"></div>
       <span class="status" id="health-pill"><span class="dot"></span>连接中</span>
       <span class="top-meta" id="health-meta"></span>
-      <button class="iconbtn sm" id="btn-key"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="7.5" cy="15.5" r="5.5"/><path d="M21 2l-9.6 9.6M15.5 7.5l3 3L22 7.5l-3-3"/></svg>API Key</button>
+      <button class="iconbtn sm" id="btn-logout" title="服务端 HttpOnly 会话鉴权，退出登录"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/></svg>退出</button>
       <button class="iconbtn sm" id="btn-refresh" title="刷新当前页"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg></button>
     </header>
 
@@ -325,7 +325,7 @@ tr:last-child td{border-bottom:0}tbody tr:hover{background:#fafbfe}
               </div>
               <div class="field"><label>客户原始描述</label><textarea id="content" placeholder="输入客户咨询内容…"></textarea></div>
               <button class="submit" id="go"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 5l7 7-7 7"/></svg>开始处理</button>
-              <div class="hint">通过右上角配置 API Key 后走完整鉴权 / 限流 / 审计链路。</div>
+              <div class="hint">服务端签发 HttpOnly 会话，前端不接触 API Key；请求自动走完整鉴权 / 限流 / 审计链路。</div>
             </div>
           </div>
 
@@ -520,40 +520,25 @@ tr:last-child td{border-bottom:0}tbody tr:hover{background:#fafbfe}
   </div>
 </div>
 
-<div class="modal" id="key-modal">
-  <div class="modal-box">
-    <div class="modal-head"><span>配置 API Key</span><button class="iconbtn sm" onclick="closeModal('key-modal')">✕</button></div>
-    <div class="modal-body">
-      <label>API Key（对应后端 API_KEYS 环境变量）</label>
-      <input type="password" id="modal-key" placeholder="输入后保存在当前浏览器">
-      <div class="hint">所有业务请求通过 <code>X-API-Key</code> 头传递，服务端仅记录 SHA-256 指纹。</div>
-      <div id="key-state" style="margin-top:10px"></div>
-    </div>
-    <div class="modal-foot"><button class="iconbtn" onclick="closeModal('key-modal')">取消</button><button class="iconbtn primary" id="btn-save-key">保存并检测</button></div>
-  </div>
-</div>
 <div class="toast" id="toast"></div>
 
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = (v, d=2) => v==null || v==='' || Number.isNaN(Number(v)) ? '—' : Number(v).toFixed(d);
-let API_KEY = '';
-try { API_KEY = localStorage.getItem('tickemate_api_key') || ''; } catch(e) {}
-$('modal-key').value = API_KEY;
 function toast(msg, tone='info'){
   const t=$('toast'); t.textContent=msg; t.className='toast show '+(tone==='err'?'err':tone==='ok'?'ok':'');
   clearTimeout(t._h); t._h=setTimeout(()=>t.classList.remove('show'),3600);
 }
-function reqHeaders(extra={}){ return Object.assign({'Content-Type':'application/json'}, API_KEY ? {'X-API-Key':API_KEY} : {}, extra); }
+function reqHeaders(extra={}){ return Object.assign({'Content-Type':'application/json'}, extra); }
 async function api(path, opts={}){
-  const r = await fetch(path, Object.assign({headers:reqHeaders()}, opts));
+  const r = await fetch(path, Object.assign({credentials:'same-origin', headers:reqHeaders()}, opts));
   const text = await r.text();
   let data = text;
   try { data = text ? JSON.parse(text) : {}; } catch(e) {}
   if(!r.ok){
     const detail = (data && typeof data==='object') ? (data.detail || JSON.stringify(data)) : data;
-    throw new Error((r.status===401 ? '401 鉴权失败，请先配置 API Key：' : '') + (detail || r.statusText));
+    throw new Error((r.status===401 ? '401 会话失效，请刷新页面重新签发：' : '') + (detail || r.statusText));
   }
   return data;
 }
@@ -620,24 +605,23 @@ document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{
   document.querySelectorAll('.tabpane').forEach(x=>x.classList.toggle('show', x.id==='pane-'+t.dataset.pane));
 });
 
-/* ---------------- API Key 与健康检查 ---------------- */
-function closeModal(id){ $(id).classList.remove('show'); }
-$('btn-key').onclick=()=>{ $('modal-key').value=API_KEY; $('key-modal').classList.add('show'); };
-$('btn-save-key').onclick=async ()=>{
-  API_KEY=$('modal-key').value.trim();
-  try { localStorage.setItem('tickemate_api_key',API_KEY); } catch(e) {}
-  closeModal('key-modal'); toast('API Key 已保存','ok'); await checkHealth();
+/* ---------------- 会话状态与健康检查 ---------------- */
+$('btn-logout').onclick=async()=>{
+  try{ await post('/session/logout'); toast('会话已退出','ok'); }catch(e){ toast(e.message,'err'); }
+  setTimeout(()=>location.reload(), 300);
 };
 async function checkHealth(){
   const pill=$('health-pill'), meta=$('health-meta');
   try{
     const h=await api('/health');
     pill.className='status'; pill.innerHTML='<span class="dot"></span>在线';
-    meta.innerHTML=`模型 <b>${esc(h.model)}</b> · ${h.auth_enabled?'鉴权开启':'鉴权关闭'} · 检索 <b>${esc(h.retrieval&&h.retrieval.backend||'—')}</b>`;
+    const auth=h.auth||{};
+    meta.innerHTML=`模型 <b>${esc(h.model)}</b> · ${h.auth_enabled?(auth.session_enabled?'会话鉴权':'鉴权开启'):'鉴权关闭'} · 检索 <b>${esc(h.retrieval&&h.retrieval.backend||'—')}</b>`;
     return h;
   }catch(e){
     pill.className='status off'; pill.innerHTML='<span class="dot"></span>未连接';
-    meta.textContent=''; $('key-state').innerHTML='<div class="err">'+esc(e.message)+'</div>';
+    meta.textContent='';
+    toast(e.message,'err');
     return null;
   }
 }
@@ -1002,7 +986,7 @@ async function loadMonitoring(){
 }
 async function loadMetrics(){
   try{
-    const r=await fetch('/metrics',{headers:API_KEY?{'X-API-Key':API_KEY}:{}});
+    const r=await fetch('/metrics',{credentials:'same-origin'});
     const text=await r.text();
     const lines=text.split('\n').filter(l=>l.startsWith('tickemate_')&&!l.startsWith('#'));
     $('mon-metrics').textContent='# 指标样本数 '+lines.length+'\n'+lines.slice(0,60).join('\n');

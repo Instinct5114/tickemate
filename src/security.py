@@ -232,6 +232,8 @@ def auth_info() -> dict:
         "key_count": len(allowed_keys()),
         "public_paths": sorted(PUBLIC_PATHS),
         "header": "X-API-Key 或 Authorization: Bearer",
+        "session_enabled": bool(settings.session_enabled and settings.auth_enabled),
+        "session_cookie": "tickemate_session",
     }
 
 
@@ -251,27 +253,62 @@ def _extract_key(request: Request, x_api_key: str | None) -> str | None:
     return None
 
 
+def _same_origin_write(request: Request) -> bool:
+    """会话 Cookie 写请求的同源校验：Origin 与 Host 不一致即拒绝（防 CSRF）。"""
+    if request.method.upper() not in {"POST", "PUT", "PATCH", "DELETE"}:
+        return True
+    headers = getattr(request, "headers", {}) or {}
+    origin, host = headers.get("origin"), headers.get("host")
+    if not origin or not host:
+        return True  # 同源浏览器请求通常带 Origin；curl 等程序化调用走 API Key 路径
+    from urllib.parse import urlparse
+    return urlparse(origin).netloc == host
+
+
 def guard(
     request: Request,
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
 ) -> None:
-    """全局 FastAPI 依赖：公开路径放行，其余先鉴权再限流；actor 供审计中间件使用。"""
+    """全局 FastAPI 依赖：公开路径放行，其余先鉴权再限流；actor 供审计中间件使用。
+
+    两条鉴权路径：
+    1) 显式 X-API-Key / Bearer：供 CI、SDK、验收脚本等程序化调用；
+    2) HttpOnly 会话 Cookie：供演示控制台，浏览器不接触任何明文 API Key。
+    """
+    from .session import session_from_request, verify_session
+
     path = getattr(getattr(request, "url", None), "path", "") or ""
     is_public = path in PUBLIC_PATHS
     ak = _extract_key(request, x_api_key)
     actor = f"key:{key_fingerprint(ak)}" if ak else "anonymous"
+    session = None
     if hasattr(request, "state"):
         request.state.actor = actor
         request.state.api_key = ak
+        request.state.session = None
 
     if settings.auth_enabled and not is_public:
         allowed = allowed_keys()
-        if not ak or not any(hmac.compare_digest(ak, k) for k in allowed):
-            log("warning", "鉴权失败", actor=actor, path=path)
-            raise HTTPException(status_code=401, detail="无效或缺失的 API Key")
+        if ak:
+            if not any(hmac.compare_digest(ak, k) for k in allowed):
+                log("warning", "鉴权失败", actor=actor, path=path)
+                raise HTTPException(status_code=401, detail="无效或缺失的 API Key")
+        else:
+            token = session_from_request(request) if settings.session_enabled else None
+            session = verify_session(token) if token else None
+            if not session:
+                log("warning", "鉴权失败", actor=actor, path=path)
+                raise HTTPException(status_code=401, detail="无效或缺失的 API Key")
+            if not _same_origin_write(request):
+                log("warning", "跨站会话请求被拒绝", actor=actor, path=path)
+                raise HTTPException(status_code=403, detail="跨站请求被拒绝")
+            actor = f"session:{session.get('actor', 'console')}"
+            if hasattr(request, "state"):
+                request.state.actor = actor
+                request.state.session = session
 
     if settings.rate_limit_enabled and not is_public:
-        cid = _client_id(request, ak)
+        cid = f"session:{session['sid']}" if session else _client_id(request, ak)
         ok, window = _limiter.check(cid)
         if not ok:
             log("warning", "触发限流", actor=actor, path=path, window=window)
