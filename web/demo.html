@@ -1023,7 +1023,7 @@ async function loadSessionKeys(){
   const box=$('session-key-box'), desc=$('sk-desc');
   if(!box) return;
   try{
-    const d=await api('/session/keys');
+    const d=await api('/session/keys'), me=await api('/session/me');
     desc.textContent='独立于 API_KEYS · 仅管理员可操作';
     const rows=(d.keys||[]).map(k=>{
       const active=k.status==='active';
@@ -1033,6 +1033,7 @@ async function loadSessionKeys(){
     }).join('');
     box.innerHTML=`<div class="kv">${kvRows({
       '当前签发 kid': d.active_kid,
+      '当前会话 kid': me.key_id||'—',
       '密钥来源': d.source+(d.env_managed?'（环境变量托管）':'（文件托管）'),
       '验签可用密钥': d.key_count,
       '轮换宽限': d.rotate_grace_seconds+' 秒'
@@ -1042,7 +1043,7 @@ async function loadSessionKeys(){
       <input class="input" id="sk-grace" type="number" min="0" value="0" title="旧密钥验签宽限秒数，0=旧会话立即失效">
       <button class="iconbtn sm" id="btn-rotate-key">轮换会话密钥</button>
     </div>
-    <div class="hint">轮换后新会话用新密钥签发；旧会话按宽限秒数继续有效，到期自动失效。环境变量托管时请改用 scripts/rotate_session_secret.py。</div>`;
+    <div class="hint">轮换后新会话用新密钥签发；被轮换下去的密钥按当次宽限秒数继续验签，到期自动失效。当前页面会话用的是「当前会话 kid」，其失效时间以该密钥被轮换时的宽限为准（连续轮换不会缩短更早密钥的宽限）。环境变量托管时请改用 scripts/rotate_session_secret.py。</div>`;
     $('btn-rotate-key').onclick=async()=>{
       const g=Number($('sk-grace').value||0);
       if(!Number.isFinite(g)||g<0){ toast('宽限秒数无效','err'); return; }
