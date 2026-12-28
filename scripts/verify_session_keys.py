@@ -40,6 +40,8 @@ def _free_port() -> int:
 def _base_env(tmp: Path) -> dict[str, str]:
     env = os.environ.copy()
     env.update({
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONUTF8": "1",
         "AUTH_ENABLED": "1",
         "DEMO_API_KEY": "",
         "SESSION_ENABLED": "1",
@@ -71,6 +73,7 @@ def _spawn(port: int, env: dict[str, str], *, pipe: bool = False) -> subprocess.
         stdout=subprocess.PIPE if pipe else subprocess.DEVNULL,
         stderr=subprocess.PIPE if pipe else subprocess.DEVNULL,
         text=True,
+        encoding="utf-8", errors="replace",  # Windows 默认 gbk 解不了服务端的 UTF-8 中文报错
     )
 
 
@@ -202,7 +205,8 @@ def main() -> int:
                 _, err = p_prod.communicate(timeout=25)
             except subprocess.TimeoutExpired:
                 raise AssertionError("prod 缺 SESSION_SECRET 竟然启动成功")
-            assert "必须显式配置 SESSION_SECRET" in err, err[-1200:]
+            err = err or ""
+            assert "必须显式配置 SESSION_SECRET" in err, (err or "无 stderr 输出")[-1200:]
             print("    APP_ENV=prod 且无 SESSION_SECRET：启动即拒绝")
 
             print("[8] 轮换脚本生成 <new>,<old> 配置行")
@@ -210,6 +214,7 @@ def main() -> int:
                 [sys.executable, str(ROOT / "scripts" / "rotate_session_secret.py"),
                  "--previous", ENV_SECRET],
                 cwd=str(ROOT), capture_output=True, text=True, check=True,
+                encoding="utf-8", errors="replace",
             ).stdout
             line = next(l for l in out.splitlines() if l.startswith("SESSION_SECRET="))
             new_val, prev_val = line.split("=", 1)[1].split(",")
