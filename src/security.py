@@ -198,9 +198,11 @@ def reset_limiter() -> None:
 
 
 def allowed_keys() -> set[str]:
-    """有效白名单：API_KEYS 与 DEMO_API_KEY 合并，空白项剔除。"""
-    return {k.strip() for k in (settings.api_keys + "," + settings.demo_api_key).split(",")
-            if k.strip()}
+    """有效白名单：API_KEYS 与 DEMO_API_KEY 合并，空白项剔除；支持外部 KMS 托管。"""
+    from . import secret_provider
+    raw = (secret_provider.get("API_KEYS", settings.api_keys) + "," +
+           secret_provider.get("DEMO_API_KEY", settings.demo_api_key))
+    return {k.strip() for k in raw.split(",") if k.strip()}
 
 
 def key_fingerprint(key: str) -> str:
@@ -219,19 +221,23 @@ def client_ip_hash(request: Request) -> str:
 
 def validate_auth_config() -> None:
     """启动自检：鉴权开启但白名单为空时拒绝启动；生产还强制独立 SESSION_SECRET。"""
+    from . import secret_provider
     from .session_keys import validate_session_keys
     from .gateway import validate_gateway_config
+    secret_provider.validate_config()
     validate_gateway_config()
     if settings.auth_enabled and not allowed_keys():
         raise RuntimeError(
             "AUTH_ENABLED=1 但 API_KEYS / DEMO_API_KEY 均为空，拒绝以无白名单状态启动；"
-            "请在 .env 设置 API_KEYS=<至少一把足够随机的 key>"
+            "请在 .env 设置 API_KEYS=<至少一把足够随机的 key>，"
+            "或配置 SECRET_BACKEND=http 由 KMS 提供 API_KEYS"
         )
     validate_session_keys()
 
 
 def auth_info() -> dict:
     """给 /health 与合规自检披露鉴权真实配置，不泄露 key 内容。"""
+    from . import secret_provider
     from .session_keys import info as session_key_info
     keys = session_key_info()
     return {
@@ -247,6 +253,7 @@ def auth_info() -> dict:
         "session_key_source": keys["source"],
         "session_key_count": keys["key_count"],
         "session_key_env_managed": keys["env_managed"],
+        "secret_provider": secret_provider.info(),
     }
 
 

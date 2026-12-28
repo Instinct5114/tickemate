@@ -22,6 +22,7 @@ from typing import Any
 
 from .config import settings
 from .logging_conf import log
+from . import secret_provider
 
 WEAK_SECRETS = frozenset({
     "", "secret", "changeme", "change-me", "change-me-in-prod",
@@ -75,13 +76,21 @@ class Keyring:
     def _signature(self) -> tuple[str, str, int, int, int]:
         # 带上密钥文件的 mtime/size：多实例共享同一文件时，A 轮换落盘后
         # B 能在下一次访问自动重载，不会继续用缓存的旧 active 签发。
+        # 带上 KMS 缓存版本号：外部密钥源轮换刷新后无需重启即重载密钥环；
+        # 签名只含哈希/版本号，绝不把密钥明文放进元信息。
         st = None
         try:
             st = Path(settings.session_key_file).stat()
         except OSError:
             pass
+        if (settings.secret_backend or "env").strip().lower() == "http":
+            source_sig = f"kms:{secret_provider.version()}"
+        else:
+            source_sig = "env:" + hashlib.sha256(
+                (settings.session_secret or "").encode("utf-8")
+            ).hexdigest()[:16]
         return (
-            settings.session_secret or "",
+            source_sig,
             settings.session_key_file or "",
             int(settings.session_rotate_grace),
             st.st_mtime_ns if st else 0,
@@ -136,14 +145,17 @@ class Keyring:
         return kept
 
     def _load(self) -> None:
-        self._env_secrets = parse_env_secrets(settings.session_secret)
+        self._env_secrets = parse_env_secrets(
+            secret_provider.get("SESSION_SECRET", settings.session_secret)
+        )
         path = Path(settings.session_key_file)
         entries = self._prune(self._read_file(path))
         now = int(time.time())
 
         if self._env_secrets:
             self._active_kid = kid_of(self._env_secrets[0])
-            self._source = "env"
+            self._source = ("kms" if (settings.secret_backend or "env").strip().lower() == "http"
+                            else "env")
             self._entries = entries
             return
 
@@ -177,7 +189,8 @@ class Keyring:
         with self._lock:
             if sig != self._sig:
                 self._load()
-                self._sig = sig
+                # _load() 可能生成密钥落盘或触发 KMS 首次刷新，重算签名避免二次重载
+                self._sig = self._signature()
                 return
             # 宽限期到期即时生效：不依赖进程重启或下一次轮换。
             # 每次访问都按当前时间清掉过期 retired 密钥，并同步落盘，
@@ -221,6 +234,12 @@ class Keyring:
         self._ensure()
         with self._lock:
             if self._env_secrets:
+                if (settings.secret_backend or "env").strip().lower() == "http":
+                    raise EnvManagedSecret(
+                        "SESSION_SECRET 由外部 KMS 托管，运行期轮换不可直接落盘；"
+                        "请在 KMS 侧轮换（新值在前、旧值在后以平滑过渡），"
+                        "再调用 POST /session/secrets/refresh 或等待 SECRET_KMS_TTL 自动刷新"
+                    )
                 raise EnvManagedSecret(
                     "SESSION_SECRET 由环境变量托管，运行期轮换不可持久化；"
                     "请用 scripts/rotate_session_secret.py 生成新值并更新 SESSION_SECRET（旧值保留在后位）后重启"
@@ -262,7 +281,7 @@ class Keyring:
                     continue
                 seen.add(k)
                 rows.append({
-                    "kid": k, "source": "env",
+                    "kid": k, "source": self._source,
                     "status": "active" if k == self._active_kid else "retired",
                     "created_at": None, "retired_at": None, "expires_at": None,
                 })
@@ -318,15 +337,16 @@ def validate_session_keys() -> None:
     """启动自检：生产必须显式配置高强度且与 API_KEYS 独立的 SESSION_SECRET。"""
     if not (settings.auth_enabled and settings.session_enabled):
         return
-    values = parse_env_secrets(settings.session_secret)
+    values = parse_env_secrets(secret_provider.get("SESSION_SECRET", settings.session_secret))
     prod = (settings.app_env or "dev").strip().lower() in {"prod", "production"} \
         or bool(settings.session_secret_required)
-    gate_keys = parse_env_secrets(settings.api_keys)
+    gate_keys = parse_env_secrets(secret_provider.get("API_KEYS", settings.api_keys))
     if prod:
         if not values:
             raise RuntimeError(
-                "生产环境（APP_ENV=prod / SESSION_SECRET_REQUIRED=1）必须显式配置 SESSION_SECRET："
-                "与 API_KEYS 独立的 32+ 字符随机值，生成方式 python scripts/rotate_session_secret.py"
+                "生产环境（APP_ENV=prod / SESSION_SECRET_REQUIRED=1）必须显式配置 SESSION_SECRET"
+                "（或在 SECRET_BACKEND=http 下由 KMS 提供）：与 API_KEYS 独立的 32+ 字符随机值，"
+                "生成方式 python scripts/rotate_session_secret.py"
             )
         for v in values:
             if len(v) < 32:

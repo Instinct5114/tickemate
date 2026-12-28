@@ -97,6 +97,17 @@ class Settings:
     gateway_port: int = int(os.getenv("GATEWAY_PORT", "8443"))
     gateway_upstream: str = os.getenv("GATEWAY_UPSTREAM", "http://127.0.0.1:8000")
     gateway_cert_dir: str = os.getenv("GATEWAY_CERT_DIR", "deploy/gateway/certs")
+    # 密钥托管（生产第 5 步）：env 默认；http 从 Vault/KMS 拉取敏感凭据，内存缓存
+    secret_backend: str = os.getenv("SECRET_BACKEND", "env")  # env|http
+    secret_kms_url: str = os.getenv("SECRET_KMS_URL", "")
+    secret_kms_token: str = os.getenv("SECRET_KMS_TOKEN", "")
+    secret_kms_keys: str = os.getenv(
+        "SECRET_KMS_KEYS", "SESSION_SECRET,GATEWAY_TOKEN,API_KEYS,AUTH_USERS"
+    )
+    secret_kms_ttl: int = max(1, int(os.getenv("SECRET_KMS_TTL", "60")))
+    secret_kms_timeout: float = float(os.getenv("SECRET_KMS_TIMEOUT", "3"))
+    secret_kms_on_error: str = os.getenv("SECRET_KMS_ON_ERROR", "fail")  # fail|stale
+    secret_kms_verify_tls: bool = _b("SECRET_KMS_VERIFY_TLS", True)
     # CORS 不默认通配：只允许本机演示页来源，生产用 CORS_ALLOW_ORIGINS 显式配置
     cors_allow_origins: str = os.getenv(
         "CORS_ALLOW_ORIGINS", "http://127.0.0.1:8000,http://127.0.0.1:8501,https://127.0.0.1:8443"

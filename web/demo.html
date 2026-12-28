@@ -525,6 +525,7 @@ tr:last-child td{border-bottom:0}tbody tr:hover{background:#fafbfe}
             <div class="card"><div class="card-head"><h2>会话签名密钥</h2><span class="desc" id="sk-desc"></span></div><div class="card-body" id="session-key-box"></div></div>
             <div class="card"><div class="card-head"><h2>在线会话与强制下线</h2><span class="desc">Redis 跨实例共享</span></div><div class="card-body" id="session-state-box"></div></div>
             <div class="card"><div class="card-head"><h2>网关与 mTLS</h2><span class="desc">BFF 首屏聚合</span></div><div class="card-body" id="gateway-box"></div></div>
+            <div class="card"><div class="card-head"><h2>密钥托管</h2><span class="desc">外部 KMS / Vault</span></div><div class="card-body" id="secret-provider-box"></div></div>
             <div class="card"><div class="card-head"><h2>留存与主体删除</h2></div><div class="card-body" id="comp-ops"></div></div>
             <div class="card"><div class="card-head"><h2>审计流水</h2><span class="desc" id="audit-stats"></span></div>
               <div class="tablewrap"><table><thead><tr><th>时间</th><th>动作</th><th>对象</th><th>操作人指纹</th><th>状态</th></tr></thead><tbody id="audit-rows"></tbody></table></div>
@@ -995,6 +996,7 @@ async function loadCompliance(){
   loadSessionKeys();
   loadSessionState();
   loadGateway();
+  loadSecretProvider();
   try{
     const [c,a]=await Promise.all([api('/compliance/check'),api('/audit/events?limit=20')]);
     const items=c.items||c.checks||[];
@@ -1082,6 +1084,27 @@ async function loadGateway(){
       'BFF 聚合': '身份 / 网关 / 会话状态 / 限流一次往返'
     })}</div>
     <div class="hint">网关负责 TLS 终止、mTLS 与安全响应头，证书身份只经共享令牌注入后端并留指纹审计；直连伪造证书头返回 401。</div>`;
+  }catch(e){ box.innerHTML='<div class="hint">'+esc(e.message)+'</div>'; }
+}
+async function loadSecretProvider(){
+  const box=$('secret-provider-box'); if(!box) return;
+  try{
+    const b=await api('/bff/bootstrap'), sp=(b.auth&&b.auth.secret_provider)||{};
+    const statusMap={ok:'已同步',stale:'降级沿用缓存',unavailable:'不可用',disabled:'环境变量托管'};
+    box.innerHTML=`<div class="kv">${kvRows({
+      '密钥后端': sp.backend==='http'?'外部 KMS / Vault':'环境变量（默认）',
+      '状态': statusMap[sp.status]||sp.status||'—',
+      'KMS 地址': sp.kms_url||'—',
+      '托管字段': (sp.managed_keys||[]).join(', ')||'—',
+      '缓存 TTL / 版本': (sp.cache_ttl_seconds||'—')+' 秒 / v'+(sp.cache_version||0),
+      '会话签发 kid': (b.auth&&b.auth.session_key_id)||'—'
+    })}</div>
+    <div class="toolbar" style="margin-top:8px"><button class="iconbtn sm" id="btn-refresh-secrets">立即刷新密钥</button></div>
+    <div class="hint">仅内存缓存，密钥明文永不落盘、不进日志与健康披露；KMS 侧轮换后点击刷新或等 TTL 自动生效，旧密钥按宽限平滑验签。</div>`;
+    $('btn-refresh-secrets').onclick=async()=>{
+      try{ const r=await post('/session/secrets/refresh'); toast('密钥已刷新 · kid '+r.session_key_id,'ok'); loadCompliance(); }
+      catch(e){ toast(e.message,'err'); }
+    };
   }catch(e){ box.innerHTML='<div class="hint">'+esc(e.message)+'</div>'; }
 }
 async function loadSessionState(){

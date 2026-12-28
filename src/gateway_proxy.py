@@ -19,6 +19,7 @@ from urllib.parse import urlparse
 
 from .config import settings
 from . import gateway as gw
+from . import secret_provider
 
 MAX_BODY = 10 * 1024 * 1024  # 10 MiB
 HOP_BY_HOP = frozenset({
@@ -111,7 +112,8 @@ class _ProxyHandler(BaseHTTPRequestHandler):
             if lk in HOP_BY_HOP or lk in FORBIDDEN_FROM_CLIENT:
                 continue
             fwd[k] = v
-        fwd[gw.GATEWAY_TOKEN_HEADER] = settings.gateway_token
+        fwd[gw.GATEWAY_TOKEN_HEADER] = secret_provider.get(
+            "GATEWAY_TOKEN", settings.gateway_token)
         # 把外部原始 Host 与协议传给后端，供 Cookie 写请求的同源校验使用；
         # 浏览器 Origin 是 https://127.0.0.1:8443，而上游 Host 是 127.0.0.1:8000
         fwd["X-Forwarded-Host"] = self.headers.get("Host", "")

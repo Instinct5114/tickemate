@@ -34,7 +34,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
 # 治理写操作仅 admin 可执行（其余写操作 operator/admin 均可）
 ADMIN_WRITE_PREFIXES = (
     "/kb/publish", "/kb/archive", "/compliance", "/experiments", "/prompts",
-    "/session/keys", "/session/kick",
+    "/session/keys", "/session/kick", "/session/secrets",
 )
 
 
@@ -93,16 +93,22 @@ def _parse_users(raw: str) -> dict[str, dict[str, Any]]:
     return users
 
 
+def _auth_users_raw() -> str:
+    from . import secret_provider
+    return secret_provider.get("AUTH_USERS", settings.auth_users)
+
+
 def load_users() -> dict[str, dict[str, Any]]:
     """返回有效用户表；未配置 AUTH_USERS 时使用内置演示账号并告警。"""
-    if (settings.auth_users or "").strip():
-        return _parse_users(settings.auth_users)
+    raw = _auth_users_raw()
+    if (raw or "").strip():
+        return _parse_users(raw)
     log("warning", "AUTH_USERS 未配置，当前使用内置演示账号；生产必须覆盖")
     return _parse_users(",".join(DEMO_USERS))
 
 
 def using_demo_users() -> bool:
-    return not (settings.auth_users or "").strip()
+    return not (_auth_users_raw() or "").strip()
 
 
 def authenticate(username: str, password: str) -> dict[str, Any] | None:

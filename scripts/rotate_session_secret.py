@@ -4,6 +4,10 @@
     python scripts/rotate_session_secret.py                # 生成新密钥
     python scripts/rotate_session_secret.py --previous K   # 生成新密钥并保留旧值做平滑轮换
 
+若 SECRET_BACKEND=http（生产第 5 步），请在 KMS/Vault 侧把新值放在 SESSION_SECRET
+的第一位、旧值放在后位（逗号分隔），再由管理员调用 POST /session/secrets/refresh
+或等待 SECRET_KMS_TTL 自动刷新；密钥明文无需进入任何 .env 文件。
+
 把输出写入 .env 的 SESSION_SECRET 后重启 api 容器：
 - 形如 `SESSION_SECRET=<new>,<old>`：新会话用 new 签发，old 仅用于验签旧会话；
 - 等旧会话全部过期（默认 8 小时）或需要强制下线时，删掉 `,<old>` 并重启即全部失效。

@@ -42,7 +42,7 @@ from .rag import get_kb, load_kb_chunks_managed, rebuild_index
 from .schema import ExperimentIn, HealthOut, PromptVersionIn, TicketIn, TicketOut
 from .security import (auth_info, client_ip_hash, guard, limiter_info,
                        validate_auth_config)
-from . import session_state
+from . import secret_provider, session_keys, session_state
 from .session import (SESSION_COOKIE, cookie_kwargs, issue_user_session,
                       revoke_session, session_from_request)
 from .storage import storage_info
@@ -219,8 +219,28 @@ def bff_bootstrap(request: Request, _=Depends(guard)):
         "session_state": session_state.state_info(),
         "rate_limit": limiter_info(),
         "auth": {k: auth[k] for k in ("enabled", "session_enabled", "login_enabled",
-                                      "roles", "session_key_id", "session_key_source")},
+                                      "roles", "session_key_id", "session_key_source",
+                                      "secret_provider")},
     }
+
+
+@app.post("/session/secrets/refresh")
+def session_secrets_refresh(request: Request, _=Depends(guard)):
+    """管理员主动刷新外部 KMS 密钥缓存：KMS 侧轮换后无需重启即生效。"""
+    _require_admin(request)
+    actor = getattr(request.state, "actor", "anonymous")
+    try:
+        info = secret_provider.refresh()
+    except secret_provider.SecretUnavailable as e:
+        audit_record(actor, "secret.refresh_failed", target="kms",
+                     method="POST", path="/session/secrets/refresh", status=502)
+        raise HTTPException(status_code=502, detail=str(e)) from e
+    # 密钥环按 KMS 缓存版本号自动重载；立即校验一次让响应中的 kid 与当前签发一致
+    session_keys.info()
+    audit_record(actor, "secret.refresh", target=info["backend"],
+                 method="POST", path="/session/secrets/refresh", status=200,
+                 detail={"backend": info["backend"], "version": info["cache_version"]})
+    return {**info, "session_key_id": session_keys.info()["active_kid"]}
 
 
 @app.get("/session/keys")

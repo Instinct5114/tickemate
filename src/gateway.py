@@ -22,6 +22,7 @@ from typing import Any
 
 from fastapi import HTTPException, Request
 
+from . import secret_provider
 from .config import settings
 
 CERT_SUBJECT_HEADER = "X-Client-Cert-Subject"
@@ -37,10 +38,15 @@ def cert_subject_hash(subject: str | None) -> str:
     return hashlib.sha256(subject.encode("utf-8")).hexdigest()[:12]
 
 
+def gateway_token() -> str:
+    """共享令牌可能来自环境变量或外部 KMS，统一入口避免多处不一致。"""
+    return str(secret_provider.get("GATEWAY_TOKEN", settings.gateway_token) or "").strip()
+
+
 def validate_gateway_config() -> None:
     """启动自检：网关信任模式必须配足共享密钥，mTLS 强制必须建立在可信网关之上。"""
     trusted = bool(settings.gateway_trusted)
-    token = str(settings.gateway_token or "").strip()
+    token = gateway_token()
     if trusted and len(token) < 16:
         raise RuntimeError(
             "GATEWAY_TRUSTED=1 必须配置至少 16 字符的 GATEWAY_TOKEN（与 API_KEYS 独立），"
@@ -68,7 +74,8 @@ def verify_gateway(request: Request) -> None:
         return
 
     token = headers.get(GATEWAY_TOKEN_HEADER, "")
-    if not token or not hmac.compare_digest(token, str(settings.gateway_token or "")):
+    expected = gateway_token()
+    if not token or not expected or not hmac.compare_digest(token, expected):
         raise HTTPException(status_code=401, detail="未经网关授权的请求")
 
     # 仅通过共享令牌校验后，才允许下游信任网关注入的 X-Forwarded-* / 证书身份头
@@ -94,7 +101,7 @@ def client_cert_info(request: Request) -> dict[str, Any]:
     return {
         "trusted_gateway": bool(settings.gateway_trusted),
         "mtls_required": bool(settings.gateway_mtls_required),
-        "token_configured": bool(str(settings.gateway_token or "").strip()),
+        "token_configured": bool(gateway_token()),
         "client_cert_present": bool(cert),
         "client_cert_subject_hash": cert["subject_hash"] if cert else "",
         "client_cert_serial": cert.get("serial", "") if cert else "",

@@ -94,6 +94,9 @@ python3.11 scripts/verify_interview_demo.py
        - 网关：`set "GATEWAY_TRUSTED=1" && set "GATEWAY_TOKEN=dev-gateway-token-0123456789" && set "GATEWAY_MTLS=on" && set "GATEWAY_CERT_DIR=deploy/gateway/certs" && python -m src.gateway_proxy`
     4. 浏览器打开 `https://127.0.0.1:8443/`，用 `admin / Admin@2026!` 登录 →「安全合规」→「网关与 mTLS」，卡片显示「已启用 / 开启 / 已验签 · 指纹 xxx」；再点右上角「退出」应为 200 并跳回登录页，`/health.fallbacks` 不出现「跨站会话请求被拒绝」（网关注入 `X-Forwarded-Host/Proto` 供后端按外部 Origin 判同源，跨站 Origin 仍 403）。HTTPS 正式部署建议同时设 `COOKIE_SECURE=1`。若用 `GATEWAY_MTLS=optional` + `GATEWAY_MTLS_REQUIRED=0` 灰度启动，则无需装客户端证书（仍需信任 CA），卡片显示「无客户端证书」。
   - **讲解点**：网关负责 TLS 终止、mTLS、HSTS/CSP 等统一安全头；网关清除客户端伪造的 `X-Client-Cert-*` 后重新注入，后端只在 `GATEWAY_TRUSTED=1` 且 `X-Gateway-Token` 常量时间比对通过时信任，直连后端伪造证书头返回 401（无令牌）/ 403（有令牌无证书）；证书 DN 只以 SHA-256 前 12 位入审计，不落明文。BFF `/bff/bootstrap` 一次往返返回身份/网关/会话状态/限流，减少前端扇出。生产用 `GATEWAY_TOKEN=... docker compose -f docker-compose.gateway.yml up -d --build`，其中 `api` 仅 `expose: 8000` 不映射宿主机端口，杜绝绕过 mTLS。
+- **密钥托管 / KMS（生产第 5 步，1 分钟）**：进入「安全合规」→「密钥托管」卡片，默认显示「环境变量（默认）」；切到 `SECRET_BACKEND=http` 后显示外部 KMS 地址（脱敏）、托管字段、缓存 TTL/版本与状态，并可点「立即刷新密钥」。
+  - **一键验收**：`python scripts/verify_secret_provider.py`（自动起本地可控 KMS mock + uvicorn + mTLS 网关，覆盖三类密钥托管、KMS 侧轮换平滑验签、TTL 自动刷新、fail 502 / stale 沿用缓存、RBAC、prod 硬校验与全链路零明文泄露）。
+  - **讲解点**：`SESSION_SECRET / GATEWAY_TOKEN / API_KEYS / AUTH_USERS` 可由 Vault KV v2 / KV v1 / 扁平 JSON 提供，只缓存在内存、不落盘、不进日志与健康披露；KMS 侧轮换后点击刷新或等 TTL 自动生效，密钥环按缓存版本号重载并用 `kid` 平滑验签旧会话；`SECRET_KMS_ON_ERROR=fail` 刷新失败即拒绝服务（fail-closed），`stale` 则沿用最近缓存并如实披露；生产要求 HTTPS + `SECRET_KMS_TOKEN`，缺配置拒绝启动。
 - **Windows cmd 启动注意**：`set` 语句不要用 `set VAR=value &&` 形式（会把尾随空格带进变量值，导致 `PYTHONUTF8` 报 invalid）；一律写成 `set "VAR=value" && ...`，生产硬校验用 `set "SESSION_SECRET="` 真正置空。
 
 ### 幕 1 · 工单工作台：自动处理与多 Agent 分诊（5 分钟）

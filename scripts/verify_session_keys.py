@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import socket
 import subprocess
@@ -145,7 +146,13 @@ def main() -> int:
             assert auth["enabled"] and auth["session_enabled"] and auth["login_enabled"]
             assert auth["session_key_id"] and auth["session_key_source"] == "generated"
             assert auth["session_key_env_managed"] is False
-            assert "secret" not in str(auth).lower().replace("session_secret", "")
+            # 只校验真实密钥明文不泄露；auth 现含 secret_provider 等元信息字段名
+            active = next((k["secret"] for k in
+                           json.loads((tmp / "session_keys.json").read_text(encoding="utf-8"))["keys"]
+                           if k.get("status") == "active"), "")
+            assert active and active not in str(auth)
+            assert auth["secret_provider"]["backend"] == "env"
+            assert "secret_kms_token" not in str(auth).lower()
             print(f"    kid={auth['session_key_id']} source={auth['session_key_source']}")
 
             print("[2] 登录 RBAC：viewer/operator 无权查看与轮换，admin 可")
