@@ -2,7 +2,8 @@
 #
 # 前置：python scripts/gen_mtls_certs.py
 # 启动：GATEWAY_TOKEN=<至少16字符随机值> docker compose -f docker-compose.gateway.yml up -d --build
-# 访问：https://127.0.0.1:8443/（浏览器需安装 client.p12 才能通过 GATEWAY_MTLS=on）
+# 访问：https://127.0.0.1:8443/（浏览器需将 ca.crt 导入「受信任的根证书颁发机构」、client.p12 导入「个人」，
+#       密码 changeit，导入后重启浏览器；否则 Chrome 会报「您的连接不是私密连接」）
 # 灰度：GATEWAY_MTLS=optional 可先允许无证书访问，同时透传已带证书的身份。
 services:
   redis:
