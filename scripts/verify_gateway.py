@@ -2,20 +2,26 @@
 """生产第 4 步一键端到端验收：真实 TLS 网关 + mTLS 双向认证 + BFF + 防绕过。
 
 自动完成：
-  1. 生成临时 CA / server / client 证书
+  1. 生成临时 CA / server / client 证书（Windows 优先纯 ASCII 临时目录）
   2. 起真实 uvicorn（网关信任模式 + 强制 mTLS）与内置 TLS 网关代理
   3. 真实 HTTPS 验证：无客户端证书握手失败、带证书登录与 BFF 聚合、
      安全响应头、证书指纹审计（不落明文 DN）、直连后端伪造头被拒
   4. optional 灰度模式：无证书可访问但无证书身份
   5. 不安全网关配置启动硬失败
+
+Windows 兼容：子进程 stdout/stderr 全程捕获并在超时/异常时打印最近日志；
+忽略系统 HTTP(S)_PROXY 避免 127.0.0.1 被代理劫持；UTF-8 解码；
+可用 VERIFY_GATEWAY_WAIT 调大等待秒数、VERIFY_GATEWAY_CERT_DIR 指定纯 ASCII 证书目录。
 """
 from __future__ import annotations
 
+import collections
 import os
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -27,6 +33,19 @@ sys.path.insert(0, str(ROOT))
 TOKEN = "verify-gateway-token-0123456789abcdef"
 KEY_GATE = "verify-gateway-gate-key-0123456789"
 DEMO = {"admin": "Admin@2026!"}
+WAIT_SECONDS = max(10, int(os.getenv("VERIFY_GATEWAY_WAIT", "90")))
+VERBOSE = os.getenv("VERIFY_GATEWAY_VERBOSE", "0") == "1"
+
+# 控制台在 Windows GBK 代码页下打印中文/✅ 可能抛 UnicodeEncodeError
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:  # noqa: BLE001 - 非标准流可忽略
+        pass
+
+# 所有本机请求显式绕过系统代理（Windows 上 HTTPS_PROXY 常把 127.0.0.1 也代理掉）
+HTTP = requests.Session()
+HTTP.trust_env = False
 
 
 def _free_port() -> int:
@@ -35,10 +54,33 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
+def _tmp_root() -> Path:
+    """Windows 临时目录含中文用户名时，优先选纯 ASCII 的 SystemRoot/Temp。"""
+    override = os.getenv("VERIFY_GATEWAY_CERT_DIR")
+    if override:
+        return Path(override)
+    base = Path(tempfile.gettempdir())
+    if os.name == "nt" and not base.as_posix().isascii():
+        cand = Path(os.environ.get("SystemRoot", "C:/Windows")) / "Temp"
+        try:
+            cand.mkdir(parents=True, exist_ok=True)
+            probe = cand / f"tickemate_gw_probe_{os.getpid()}"
+            probe.write_text("ok", encoding="ascii")
+            probe.unlink()
+            return cand
+        except OSError:
+            pass
+    return base
+
+
 def _env(tmp: Path, **over) -> dict[str, str]:
     env = os.environ.copy()
     env.update({
         "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1",
+        "NO_PROXY": "127.0.0.1,localhost,::1",
+        "no_proxy": "127.0.0.1,localhost,::1",
+        "HTTP_PROXY": "", "HTTPS_PROXY": "", "ALL_PROXY": "",
+        "http_proxy": "", "https_proxy": "", "all_proxy": "",
         "AUTH_ENABLED": "1", "API_KEYS": KEY_GATE, "DEMO_API_KEY": "",
         "SESSION_ENABLED": "1", "SESSION_SECRET": "",
         "SESSION_KEY_FILE": str(tmp / "session_keys.json"),
@@ -57,36 +99,97 @@ def _env(tmp: Path, **over) -> dict[str, str]:
     return env
 
 
-def _spawn(module: str, port: int | None, env: dict[str, str], *, pipe: bool = False) -> subprocess.Popen:
+class _LogTailer:
+    """后台读子进程 stdout/stderr，防管道写满阻塞，并保留最近日志供失败诊断。"""
+
+    def __init__(self, name: str, proc: subprocess.Popen):
+        self.name = name
+        self.proc = proc
+        self.lines: collections.deque[str] = collections.deque(maxlen=80)
+        self._lock = threading.Lock()
+        for stream in (proc.stdout, proc.stderr):
+            if stream:
+                threading.Thread(target=self._pump, args=(stream,), daemon=True).start()
+
+    def _pump(self, stream) -> None:
+        try:
+            for line in iter(stream.readline, ""):
+                line = line.rstrip()
+                with self._lock:
+                    self.lines.append(line)
+                if VERBOSE:
+                    print(f"[{self.name}] {line}", file=sys.stderr, flush=True)
+        finally:
+            try:
+                stream.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def text(self) -> str:
+        with self._lock:
+            return "\n".join(self.lines)
+
+    def dump(self) -> None:
+        body = self.text()
+        if not body:
+            print(f"--- {self.name} 无子进程日志（code={self.proc.poll()}） ---", file=sys.stderr)
+            return
+        print(f"--- {self.name} 最近日志（code={self.proc.poll()}） ---", file=sys.stderr)
+        print(body[-3000:], file=sys.stderr)
+
+
+_TAILERS: dict[int, _LogTailer] = {}
+
+
+def _dump(proc: subprocess.Popen) -> None:
+    t = _TAILERS.get(proc.pid)
+    if t:
+        t.dump()
+
+
+def _spawn(module: str, port: int | None, env: dict[str, str], *,
+           name: str = "child") -> subprocess.Popen:
     cmd = [sys.executable, "-m", module]
     if module == "uvicorn":
         cmd += ["src.api:app", "--host", "127.0.0.1", "--port", str(port)]
-    return subprocess.Popen(
+    proc = subprocess.Popen(
         cmd, cwd=str(ROOT), env=env,
-        stdout=subprocess.PIPE if pipe else subprocess.DEVNULL,
-        stderr=subprocess.PIPE if pipe else subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8", errors="replace",
     )
+    _TAILERS[proc.pid] = _LogTailer(name, proc)
+    return proc
 
 
 def _wait_http(url: str, proc: subprocess.Popen, verify: str | bool = True,
-               cert: tuple[str, str] | None = None) -> None:
-    for _ in range(80):
+               cert: tuple[str, str] | None = None,
+               headers: dict[str, str] | None = None) -> None:
+    deadline = time.monotonic() + WAIT_SECONDS
+    last_err = ""
+    last_exc_type = ""
+    while time.monotonic() < deadline:
         if proc.poll() is not None:
+            _dump(proc)
             raise RuntimeError(f"进程启动失败 code={proc.returncode}：{url}")
         try:
-            requests.get(url, timeout=2, verify=verify, cert=cert)
+            HTTP.get(url, timeout=3, verify=verify, cert=cert, headers=headers)
             return
-        except requests.RequestException:
-            pass
+        except requests.RequestException as e:
+            last_err, last_exc_type = str(e)[:300], type(e).__name__
         time.sleep(0.5)
-    raise RuntimeError(f"40 秒内未就绪：{url}")
+    _dump(proc)
+    hint = ""
+    if os.name == "nt" and last_exc_type in ("ProxyError", "ConnectTimeout", "ConnectionError"):
+        hint = "；若仍超时请检查系统 HTTPS_PROXY/NO_PROXY 或换 VERIFY_GATEWAY_CERT_DIR 指向纯 ASCII 目录"
+    raise RuntimeError(f"{WAIT_SECONDS} 秒内未就绪：{url}（{last_exc_type}: {last_err}）{hint}")
 
 
 def main() -> int:
     procs: list[subprocess.Popen] = []
-    with tempfile.TemporaryDirectory(prefix="tickemate-gw-") as tmpdir:
-        tmp = Path(tmpdir)
+    root = _tmp_root()
+    tmp = Path(tempfile.mkdtemp(prefix="tickemate_gw_", dir=str(root)))
+    print(f"临时目录：{tmp}（VERIFY_GATEWAY_CERT_DIR 可覆盖）", flush=True)
+    try:
         certs = tmp / "certs"
         r = subprocess.run([sys.executable, str(ROOT / "scripts/gen_mtls_certs.py"),
                             "--out", str(certs), "--force"],
@@ -99,122 +202,128 @@ def main() -> int:
               "X-Client-Cert-Verify": "SUCCESS",
               "X-Client-Cert-Subject": "CN=tickemate-admin, O=Tickemate Client"}
 
+        api_port, gw_port = _free_port(), _free_port()
+        api_base, gw_base = f"http://127.0.0.1:{api_port}", f"https://127.0.0.1:{gw_port}"
+        pa = _spawn("uvicorn", api_port, _env(tmp), name="api")
+        procs.append(pa)
+        _wait_http(api_base + "/health", pa)
+        env_gw = _env(tmp, GATEWAY_UPSTREAM=api_base,
+                      GATEWAY_HOST="127.0.0.1", GATEWAY_PORT=str(gw_port))
+        pg = _spawn("src.gateway_proxy", None, env_gw, name="gateway")
+        procs.append(pg)
+        # 网关要求客户端证书，就绪探测需带证书
+        _wait_http(gw_base + "/health", pg, verify=ca, cert=client)
+
+        print("[1] mTLS=on：无客户端证书握手失败")
         try:
-            api_port, gw_port = _free_port(), _free_port()
-            api_base, gw_base = f"http://127.0.0.1:{api_port}", f"https://127.0.0.1:{gw_port}"
-            env_api = _env(tmp)
-            pa = _spawn("uvicorn", api_port, env_api); procs.append(pa)
-            _wait_http(api_base + "/health", pa)
-            env_gw = _env(tmp, GATEWAY_UPSTREAM=api_base,
-                          GATEWAY_HOST="127.0.0.1", GATEWAY_PORT=str(gw_port))
-            pg = _spawn("src.gateway_proxy", None, env_gw); procs.append(pg)
-            # 网关要求客户端证书，就绪探测需带证书
-            _wait_http(gw_base + "/health", pg, verify=ca, cert=client)
+            HTTP.get(gw_base + "/health", verify=ca, timeout=8)
+            raise AssertionError("无客户端证书竟然通过了 mTLS 网关")
+        except requests.exceptions.SSLError:
+            print("    TLS 握手被拒绝（要求客户端证书）")
 
-            print("[1] mTLS=on：无客户端证书握手失败")
+        print("[2] 带客户端证书经网关登录并访问 BFF")
+        s = requests.Session()
+        s.trust_env = False
+        lr = s.post(gw_base + "/session/login", json={"username": "admin",
+                                                      "password": DEMO["admin"]},
+                    verify=ca, cert=client, timeout=10)
+        assert lr.status_code == 200, (lr.status_code, lr.text)
+        bff = s.get(gw_base + "/bff/bootstrap", verify=ca, cert=client, timeout=10)
+        assert bff.status_code == 200, (bff.status_code, bff.text)
+        g = bff.json()["gateway"]
+        assert g["trusted_gateway"] and g["mtls_required"] and g["client_cert_present"]
+        assert g["client_cert_subject_hash"] and len(g["client_cert_subject_hash"]) == 12
+        print(f"    证书指纹={g['client_cert_subject_hash']}、身份={bff.json()['identity']['username']}")
+
+        print("[3] 网关统一注入安全响应头")
+        for k in ("Strict-Transport-Security", "X-Content-Type-Options",
+                  "X-Frame-Options", "Referrer-Policy", "Content-Security-Policy"):
+            assert k in bff.headers, (k, dict(bff.headers))
+        print("    HSTS / nosniff / DENY / Referrer-Policy / CSP 均存在")
+
+        print("[4] 直连后端伪造证书身份被拒（无法绕过网关）")
+        assert HTTP.get(api_base + "/bff/bootstrap", headers={
+            "X-Client-Cert-Verify": "SUCCESS",
+            "X-Client-Cert-Subject": "CN=fake"}, timeout=10).status_code == 401
+        assert HTTP.get(api_base + "/bff/bootstrap", headers={
+            "X-Gateway-Token": "wrong",
+            "X-Client-Cert-Verify": "SUCCESS",
+            "X-Client-Cert-Subject": "CN=fake"}, timeout=10).status_code == 401
+        assert HTTP.get(api_base + "/bff/bootstrap", headers={
+            "X-Gateway-Token": TOKEN}, timeout=10).status_code == 403
+        print("    无令牌 401、错令牌 401、有令牌无证书 403")
+
+        print("[5] 审计留痕只记证书指纹，不落明文 DN")
+        ar = HTTP.get(api_base + "/audit/events", headers=ha,
+                      params={"limit": 50}, timeout=10)
+        assert "events" in ar.json(), (ar.status_code, ar.text[:600])
+        ev = ar.json()["events"]
+        import json as _json
+        def _detail(e):
+            d = e.get("detail") or {}
+            return _json.loads(d) if isinstance(d, str) else d
+        assert any(_detail(e).get("client_cert") == g["client_cert_subject_hash"] for e in ev)
+        assert all("tickemate-admin" not in str(e) for e in ev)
+        print("    审计 client_cert 与 BFF 指纹一致，无明文 subject")
+
+        print("[6] optional 灰度：无客户端证书也可访问，但证书身份为空")
+        opt_api_port, opt_port = _free_port(), _free_port()
+        opt_api_base = f"http://127.0.0.1:{opt_api_port}"
+        pa2 = _spawn("uvicorn", opt_api_port, _env(tmp, GATEWAY_MTLS_REQUIRED="0"),
+                     name="api-optional")
+        procs.append(pa2)
+        _wait_http(opt_api_base + "/health", pa2, headers={"X-Gateway-Token": TOKEN})
+        env_opt = _env(tmp, GATEWAY_UPSTREAM=opt_api_base,
+                       GATEWAY_HOST="127.0.0.1", GATEWAY_PORT=str(opt_port),
+                       GATEWAY_MTLS="optional", GATEWAY_MTLS_REQUIRED="0")
+        po = _spawn("src.gateway_proxy", None, env_opt, name="gateway-optional")
+        procs.append(po)
+        _wait_http(f"https://127.0.0.1:{opt_port}/health", po, verify=ca)
+        opt_bff = HTTP.get(f"https://127.0.0.1:{opt_port}/bff/bootstrap",
+                           headers=ha, verify=ca, timeout=10)
+        assert opt_bff.status_code == 200, (opt_bff.status_code, opt_bff.text[:400])
+        assert opt_bff.json()["gateway"]["client_cert_present"] is False
+        print("    无证书 200，client_cert_present=false")
+
+        print("[7] 不安全网关配置启动硬失败")
+        p_bad1 = _spawn("uvicorn", _free_port(), _env(tmp, GATEWAY_TOKEN=""),
+                        name="bad-empty-token")
+        procs.append(p_bad1)
+        try:
+            p_bad1.wait(timeout=25)
+        except subprocess.TimeoutExpired:
+            _dump(p_bad1)
+            raise AssertionError("信任网关但空 token 竟然启动成功")
+        assert "GATEWAY_TOKEN" in _TAILERS[p_bad1.pid].text(), _TAILERS[p_bad1.pid].text()[-800:]
+        p_bad2 = _spawn("uvicorn", _free_port(),
+                        _env(tmp, GATEWAY_TRUSTED="0", GATEWAY_MTLS_REQUIRED="1"),
+                        name="bad-mtls-without-trust")
+        procs.append(p_bad2)
+        try:
+            p_bad2.wait(timeout=25)
+        except subprocess.TimeoutExpired:
+            _dump(p_bad2)
+            raise AssertionError("未信任网关却强制 mTLS 竟然启动成功")
+        assert "GATEWAY_TRUSTED=1" in _TAILERS[p_bad2.pid].text(), _TAILERS[p_bad2.pid].text()[-800:]
+        print("    空共享密钥 / 未信任网关强开 mTLS 均拒绝启动")
+
+        print("\n✅ 生产第 4 步真实 TLS + mTLS + BFF 端到端验收通过")
+        return 0
+    except Exception:
+        for p in procs:
+            if p.poll() is None:
+                _dump(p)
+        raise
+    finally:
+        for p in procs:
+            p.terminate()
+        for p in procs:
             try:
-                requests.get(gw_base + "/health", verify=ca, timeout=8)
-                raise AssertionError("无客户端证书竟然通过了 mTLS 网关")
-            except requests.exceptions.SSLError:
-                print("    TLS 握手被拒绝（要求客户端证书）")
-
-            print("[2] 带客户端证书经网关登录并访问 BFF")
-            s = requests.Session()
-            lr = s.post(gw_base + "/session/login", json={"username": "admin",
-                                                          "password": DEMO["admin"]},
-                        verify=ca, cert=client, timeout=10)
-            assert lr.status_code == 200, (lr.status_code, lr.text)
-            bff = s.get(gw_base + "/bff/bootstrap", verify=ca, cert=client, timeout=10)
-            assert bff.status_code == 200, (bff.status_code, bff.text)
-            g = bff.json()["gateway"]
-            assert g["trusted_gateway"] and g["mtls_required"] and g["client_cert_present"]
-            assert g["client_cert_subject_hash"] and len(g["client_cert_subject_hash"]) == 12
-            print(f"    证书指纹={g['client_cert_subject_hash']}、身份={bff.json()['identity']['username']}")
-
-            print("[3] 网关统一注入安全响应头")
-            for k in ("Strict-Transport-Security", "X-Content-Type-Options",
-                      "X-Frame-Options", "Referrer-Policy", "Content-Security-Policy"):
-                assert k in bff.headers, (k, dict(bff.headers))
-            print("    HSTS / nosniff / DENY / Referrer-Policy / CSP 均存在")
-
-            print("[4] 直连后端伪造证书身份被拒（无法绕过网关）")
-            assert requests.get(api_base + "/bff/bootstrap", headers={
-                "X-Client-Cert-Verify": "SUCCESS",
-                "X-Client-Cert-Subject": "CN=fake"}, timeout=10).status_code == 401
-            assert requests.get(api_base + "/bff/bootstrap", headers={
-                "X-Gateway-Token": "wrong",
-                "X-Client-Cert-Verify": "SUCCESS",
-                "X-Client-Cert-Subject": "CN=fake"}, timeout=10).status_code == 401
-            assert requests.get(api_base + "/bff/bootstrap", headers={
-                "X-Gateway-Token": TOKEN}, timeout=10).status_code == 403
-            print("    无令牌 401、错令牌 401、有令牌无证书 403")
-
-            print("[5] 审计留痕只记证书指纹，不落明文 DN")
-            ar = requests.get(api_base + "/audit/events", headers=ha,
-                              params={"limit": 50}, timeout=10)
-            assert "events" in ar.json(), (ar.status_code, ar.text[:600])
-            ev = ar.json()["events"]
-            import json as _json
-            def _detail(e):
-                d = e.get("detail") or {}
-                return _json.loads(d) if isinstance(d, str) else d
-            assert any(_detail(e).get("client_cert") == g["client_cert_subject_hash"] for e in ev)
-            assert all("tickemate-admin" not in str(e) for e in ev)
-            print("    审计 client_cert 与 BFF 指纹一致，无明文 subject")
-
-            print("[6] optional 灰度：无客户端证书也可访问，但证书身份为空")
-            opt_api_port, opt_port = _free_port(), _free_port()
-            opt_api_base = f"http://127.0.0.1:{opt_api_port}"
-            pa2 = _spawn("uvicorn", opt_api_port, _env(tmp, GATEWAY_MTLS_REQUIRED="0"))
-            procs.append(pa2)
-            for _ in range(80):
-                try:
-                    if requests.get(opt_api_base + "/health",
-                                    headers={"X-Gateway-Token": TOKEN}, timeout=2).ok:
-                        break
-                except requests.RequestException:
-                    pass
-                time.sleep(0.5)
-            env_opt = _env(tmp, GATEWAY_UPSTREAM=opt_api_base,
-                           GATEWAY_HOST="127.0.0.1", GATEWAY_PORT=str(opt_port),
-                           GATEWAY_MTLS="optional", GATEWAY_MTLS_REQUIRED="0")
-            po = _spawn("src.gateway_proxy", None, env_opt); procs.append(po)
-            _wait_http(f"https://127.0.0.1:{opt_port}/health", po, verify=ca)
-            opt_bff = requests.get(f"https://127.0.0.1:{opt_port}/bff/bootstrap",
-                                   headers=ha, verify=ca, timeout=10)
-            assert opt_bff.status_code == 200, (opt_bff.status_code, opt_bff.text[:400])
-            assert opt_bff.json()["gateway"]["client_cert_present"] is False
-            print("    无证书 200，client_cert_present=false")
-
-            print("[7] 不安全网关配置启动硬失败")
-            bad_port = _free_port()
-            p_bad1 = _spawn("uvicorn", bad_port, _env(tmp, GATEWAY_TOKEN=""), pipe=True)
-            procs.append(p_bad1)
-            try:
-                _, err1 = p_bad1.communicate(timeout=20)
+                p.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                raise AssertionError("信任网关但空 token 竟然启动成功")
-            assert "GATEWAY_TOKEN" in (err1 or ""), (err1 or "")[-800:]
-            p_bad2 = _spawn("uvicorn", _free_port(),
-                            _env(tmp, GATEWAY_TRUSTED="0", GATEWAY_MTLS_REQUIRED="1"), pipe=True)
-            procs.append(p_bad2)
-            try:
-                _, err2 = p_bad2.communicate(timeout=20)
-            except subprocess.TimeoutExpired:
-                raise AssertionError("未信任网关却强制 mTLS 竟然启动成功")
-            assert "GATEWAY_TRUSTED=1" in (err2 or ""), (err2 or "")[-800:]
-            print("    空共享密钥 / 未信任网关强开 mTLS 均拒绝启动")
-
-            print("\n✅ 生产第 4 步真实 TLS + mTLS + BFF 端到端验收通过")
-            return 0
-        finally:
-            for p in procs:
-                p.terminate()
-            for p in procs:
-                try:
-                    p.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    p.kill()
+                p.kill()
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":
