@@ -81,6 +81,9 @@ class Settings:
     session_secret_required: bool = _b("SESSION_SECRET_REQUIRED", False)
     app_env: str = os.getenv("APP_ENV", "dev")  # prod/production 时强制显式配置 SESSION_SECRET
     session_ttl: int = int(os.getenv("SESSION_TTL", "28800"))
+    # 会话状态/吊销/并发限制（生产第 3 步）：auto 下 Redis 可用即跨实例共享，redis 强制
+    session_state_backend: str = os.getenv("SESSION_STATE_BACKEND", "auto")
+    session_max_concurrent: int = max(0, int(os.getenv("SESSION_MAX_CONCURRENT", "3")))
     cookie_secure: bool = _b("COOKIE_SECURE", False)       # HTTPS 部署时打开
     # 真实登录与 RBAC（生产第 1 步）：默认开；留空 AUTH_USERS 时使用内置演示账号并告警
     login_enabled: bool = _b("LOGIN_ENABLED", True)

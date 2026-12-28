@@ -34,6 +34,8 @@ _test_env = {
     "SESSION_SECRET": "",                 # 单测默认走临时密钥文件，不读开发机 env
     "SESSION_KEY_FILE": os.path.join(TMP, "session_keys.json"),
     "SESSION_ROTATE_GRACE": "0",
+    "SESSION_STATE_BACKEND": "memory",  # 单测不连开发机 Redis；跨实例共享由真实集成验收覆盖
+    "SESSION_MAX_CONCURRENT": "3",
 }
 if not _IS_INTEGRATION:
     _test_env.update({

@@ -48,6 +48,8 @@ def _base_env(tmp: Path) -> dict[str, str]:
         "SESSION_SECRET": "",
         "SESSION_KEY_FILE": str(tmp / "session_keys.json"),
         "SESSION_ROTATE_GRACE": "300",
+        "SESSION_STATE_BACKEND": "auto",
+        "SESSION_MAX_CONCURRENT": "20",  # 避免并发上限干扰第 2 步密钥轮换用例
         "SESSION_SECRET_REQUIRED": "0",
         "APP_ENV": "dev",
         "SESSION_TTL": "28800",
@@ -102,10 +104,24 @@ def main() -> int:
     procs: list[subprocess.Popen] = []
     with tempfile.TemporaryDirectory(prefix="tickemate-keys-") as tmpdir:
         tmp = Path(tmpdir)
+        # 第 3 步后会话状态也跨实例共享：有 Redis 时 A/B 共享状态，无 Redis 时
+        # 自动降级内存（本脚本仍可验证密钥环，只是不要求跨实例会话状态一致）。
+        redis_url = os.getenv("VERIFY_KEYS_REDIS_URL", "redis://127.0.0.1:6379/14")
+        shared_state = False
+        try:
+            import redis as redis_lib
+            r = redis_lib.Redis.from_url(redis_url, socket_timeout=1.0)
+            r.ping()
+            r.delete("tickemate:sess:active", "tickemate:sess:revoked")
+            shared_state = True
+        except Exception:  # noqa: BLE001
+            redis_url = ""
         env_a = _base_env(tmp)
         env_a["API_KEYS"] = KEY_A
+        env_a["REDIS_URL"] = redis_url
         env_b = _base_env(tmp)
         env_b["API_KEYS"] = KEY_B          # 门禁口令不同，但共享同一密钥文件
+        env_b["REDIS_URL"] = redis_url
         env_c = _base_env(tmp)
         env_c["API_KEYS"] = KEY_A
         env_c["SESSION_SECRET"] = ENV_SECRET
@@ -154,8 +170,11 @@ def main() -> int:
             new_kid = rot["new_kid"]
             assert new_kid != old_kid and old_kid in rot["retired_kids"]
             assert admin.get(base_a + "/session/me", timeout=10).status_code == 200
-            assert admin.get(base_b + "/session/me", timeout=10).status_code == 200
             assert requests.get(base_b + "/health", timeout=10).json()["auth"]["session_key_id"] == new_kid
+            if shared_state:
+                assert admin.get(base_b + "/session/me", timeout=10).status_code == 200
+            else:
+                print("    （无 Redis，会话状态降级内存，仅校验两实例密钥环一致）")
             info = admin.get(base_a + "/session/keys", timeout=10).json()
             retired = [k for k in info["keys"] if k["kid"] == old_kid][0]
             assert retired["status"] == "retired" and retired["expires_at"]

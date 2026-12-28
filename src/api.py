@@ -42,6 +42,7 @@ from .rag import get_kb, load_kb_chunks_managed, rebuild_index
 from .schema import ExperimentIn, HealthOut, PromptVersionIn, TicketIn, TicketOut
 from .security import (auth_info, client_ip_hash, guard, limiter_info,
                        validate_auth_config)
+from . import session_state
 from .session import (SESSION_COOKIE, cookie_kwargs, issue_user_session,
                       revoke_session, session_from_request)
 from .storage import storage_info
@@ -188,6 +189,7 @@ def session_me(request: Request, _=Depends(guard)):
     return {"auth_via": sess.get("auth_via", "session"),
             "username": str(sess.get("actor", "")).split(":", 1)[-1],
             "role": sess.get("role", ""),
+            "sid": sess.get("sid", ""),
             "key_id": sess.get("kid", ""),
             "permissions": sorted(ROLE_PERMISSIONS.get(sess.get("role", ""), frozenset()))}
 
@@ -237,6 +239,34 @@ def session_logout(request: Request, _=Depends(guard)):
     resp = JSONResponse({"ok": True})
     resp.delete_cookie(key=SESSION_COOKIE, path="/")
     return resp
+
+
+@app.get("/session/active")
+def session_active(request: Request, _=Depends(guard)):
+    """在线会话列表与状态后端实况（仅管理员）：只暴露 sid/用户/角色/kid，不含密钥明文。"""
+    _require_admin(request)
+    return {**session_state.state_info(), "sessions": session_state.active_sessions()}
+
+
+@app.post("/session/kick")
+def session_kick(request: Request, payload: dict = Body(default={}),
+                 _=Depends(guard)):
+    """强制下线（仅管理员）：按 sid 踢单个会话，或按 username 踢该用户全部会话。"""
+    _require_admin(request)
+    sid = str((payload or {}).get("sid") or "").strip()
+    username = str((payload or {}).get("username") or "").strip()
+    if not sid and not username:
+        raise HTTPException(status_code=400, detail="必须提供 sid 或 username")
+    actor = getattr(request.state, "actor", "anonymous")
+    if username:
+        n = session_state.kick_user(username)
+        audit_record(actor, "session.kick_user", target=username, method="POST",
+                     path="/session/kick", status=200, detail={"kicked": n})
+        return {"by": "username", "username": username, "kicked": n}
+    hit = session_state.kick(sid)
+    audit_record(actor, "session.kick", target=sid, method="POST",
+                 path="/session/kick", status=200, detail={"hit": hit})
+    return {"by": "sid", "sid": sid, "kicked": 1 if hit else 0}
 
 
 def _require_admin(request: Request) -> None:
@@ -319,6 +349,7 @@ def health() -> HealthOut:
         cost_routing=route_info(),
         experiment=exp_mod.active_info(),
         prompt_registry=prompt_mod.registry_info(),
+        session_state=session_state.state_info(),
     )
 
 

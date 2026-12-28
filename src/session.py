@@ -21,8 +21,9 @@ from typing import Any
 
 from fastapi import Request
 
-from . import session_keys
+from . import session_keys, session_state
 from .config import settings
+from .logging_conf import log
 
 SESSION_COOKIE = "tickemate_session"
 
@@ -44,10 +45,9 @@ class SessionManager:
     """签名会话的签发、验签与吊销。"""
 
     def __init__(self) -> None:
-        self._revoked: set[str] = set()
         self._lock = threading.Lock()
 
-    def issue(self, actor: str = "console", **extra: Any) -> str:
+    def issue(self, actor: str = "console", enforce_limit: bool = False, **extra: Any) -> str:
         now = int(time.time())
         kid, secret = session_keys.active_key()
         payload = {
@@ -58,6 +58,11 @@ class SessionManager:
             "exp": now + int(settings.session_ttl),
         }
         payload.update(extra)
+        kicked = session_state.register(payload, enforce_limit)
+        if kicked:
+            log("info", "并发会话上限触发，已踢掉最早登录的会话",
+                actor=actor, kicked=len(kicked),
+                max_concurrent=settings.session_max_concurrent)
         p = _b64e(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
         return p + "." + _sign(p, secret)
 
@@ -82,16 +87,14 @@ class SessionManager:
             return None
         if exp <= time.time():
             return None
-        with self._lock:
-            if sid in self._revoked:
-                return None
+        if not session_state.is_active(sid):
+            return None
         return payload
 
     def revoke(self, token: str | None) -> None:
         info = self.verify(token)
         if info:
-            with self._lock:
-                self._revoked.add(info["sid"])
+            session_state.revoke(info["sid"])
 
 
 _manager = SessionManager()
@@ -107,7 +110,7 @@ def issue_session() -> str:
 
 def issue_user_session(user: dict[str, Any]) -> str:
     """按已认证的登录用户签发带角色声明的会话；审计 actor 落真实用户。"""
-    return _manager.issue(actor=f"user:{user['username']}",
+    return _manager.issue(actor=f"user:{user['username']}", enforce_limit=True,
                           role=user["role"], auth_via="password")
 
 

@@ -187,3 +187,6 @@ class HealthOut(BaseModel):
                              description="灰度/A-B 实况：active/name/traffic_pct/variants")
     prompt_registry: dict = Field(default_factory=dict,
                                   description="Prompt 版本注册实况：registered/active(含 sha256)/builtin")
+    session_state: dict = Field(default_factory=dict,
+                                description="会话状态实况：backend/active_count/max_concurrent/"
+                                "degraded_reason，redis 表示吊销与并发限制跨实例共享")

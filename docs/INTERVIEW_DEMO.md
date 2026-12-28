@@ -76,6 +76,10 @@ python3.11 scripts/verify_interview_demo.py
   - **演示 B｜到期自动失效（必须单独做，不要接在演示 A 之后）**：先「退出」并重新用 `admin / Admin@2026!` 登录（让当前会话改用刚签发的 `kid`），再在宽限框填 `2` 点轮换 → 等 3 秒刷新页面 → 当前会话 401，跳回登录页。若填 `0` 则轮换后立即 401。**为什么不能接在 A 之后**：当前 Cookie 用的是登录时签发的密钥，其宽限由「该密钥被轮换下去的那一次」决定；A 之后当前会话 kid 仍有 300 秒宽限，紧接着的第二次 `2` 秒轮换只作用于 A 新签发的密钥，不会缩短更早密钥的宽限。
   - **讲解点**：会话密钥独立于门禁 `API_KEYS`，改 `API_KEYS` 不会踢掉在线会话，反之亦然；`kill` 用 `SESSION_SECRET=<new>,<old>` + 重启做配置驱动轮换，旧值保留到旧会话自然过期后删除；`APP_ENV=prod` 缺失或弱密钥直接拒绝启动，杜绝假安全；生产环境变量托管时运行期轮换返回 409，提示走 `scripts/rotate_session_secret.py`。宽限期到期后无需重启即自动失效，多实例共享密钥文件时一处轮换、其余实例自动感知。
 - **一键验收**：`python3.11 scripts/verify_session_keys.py`（自动起多个真实 uvicorn 实例，覆盖 RBAC、跨实例共享验签、宽限期到期即时失效、审计、env 托管 409、prod 拒绝启动与轮换脚本）。
+- **在线会话与强制下线（生产第 3 步，1 分钟）**：进入「安全合规」→「在线会话与强制下线」卡片，可看到会话状态后端（`redis` 表示跨实例共享）、在线会话数、同用户并发上限（`SESSION_MAX_CONCURRENT`，默认 3）与已吊销数。
+  - **演示**：用另一浏览器/无痕窗口再以 `admin` 登录两次（并发上限 3 时第 3 次登录会踢掉最早会话，原窗口刷新即跳回登录）；在卡片对某条会话点「踢出该会话」或「踢出该用户全部」→ 对应窗口立即 401，审计流水新增 `session.kick` / `session.kick_user`。
+  - **讲解点**：吊销不再存进程内 `set`，而是 Redis ZSET + Hash（Lua 原子登记/踢人），跨实例与滚动发布一致；`SESSION_STATE_BACKEND=redis` 连不上时启动硬失败，绝不假装共享；`auto` 降级会在 `/health.session_state.degraded_reason` 如实披露。
+  - **一键验收**：`python3.11 scripts/verify_session_state.py`（需真实 Redis，自动起两个共享同一 Redis 的实例，覆盖并发上限踢最早、跨实例吊销/踢人、在线列表一致、RBAC、审计与 strict 启动失败）。
 - **Windows cmd 启动注意**：`set` 语句不要用 `set VAR=value &&` 形式（会把尾随空格带进变量值，导致 `PYTHONUTF8` 报 invalid）；一律写成 `set "VAR=value" && ...`，生产硬校验用 `set "SESSION_SECRET="` 真正置空。
 
 ### 幕 1 · 工单工作台：自动处理与多 Agent 分诊（5 分钟）

@@ -34,7 +34,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
 # 治理写操作仅 admin 可执行（其余写操作 operator/admin 均可）
 ADMIN_WRITE_PREFIXES = (
     "/kb/publish", "/kb/archive", "/compliance", "/experiments", "/prompts",
-    "/session/keys",
+    "/session/keys", "/session/kick",
 )
 
 
