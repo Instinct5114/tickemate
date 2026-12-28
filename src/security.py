@@ -267,15 +267,32 @@ def _extract_key(request: Request, x_api_key: str | None) -> str | None:
 
 
 def _same_origin_write(request: Request) -> bool:
-    """会话 Cookie 写请求的同源校验：Origin 与 Host 不一致即拒绝（防 CSRF）。"""
+    """会话 Cookie 写请求的同源校验：Origin 与「外部可见 Host」不一致即拒绝（防 CSRF）。
+
+    经可信网关转发后 Host 会被重写为上游地址（如 127.0.0.1:8000），而浏览器
+    Origin 仍是 https://127.0.0.1:8443；此时改用网关注入且已通过共享令牌校验的
+    X-Forwarded-Host / X-Forwarded-Proto 还原外部来源，避免误判为跨站。
+    """
     if request.method.upper() not in {"POST", "PUT", "PATCH", "DELETE"}:
         return True
     headers = getattr(request, "headers", {}) or {}
-    origin, host = headers.get("origin"), headers.get("host")
-    if not origin or not host:
-        return True  # 同源浏览器请求通常带 Origin；curl 等程序化调用走 API Key 路径
+    origin = headers.get("origin")
+    verified = bool(getattr(getattr(request, "state", None), "gateway_verified", False))
+    if verified:
+        host = (headers.get("x-forwarded-host") or "").split(",")[0].strip()
+        proto = (headers.get("x-forwarded-proto") or "").split(",")[0].strip()
+        if not origin or not host:
+            return False
+    else:
+        host = headers.get("host")
+        proto = ""
+        if not origin or not host:
+            return True  # 同源浏览器请求通常带 Origin；curl 等程序化调用走 API Key 路径
     from urllib.parse import urlparse
-    return urlparse(origin).netloc == host
+    p = urlparse(origin)
+    if proto and p.scheme != proto:
+        return False
+    return p.netloc == host
 
 
 def guard(

@@ -61,8 +61,8 @@ def verify_gateway(request: Request) -> None:
     """全局 FastAPI 依赖：校验网关共享令牌并把验签后的证书身份挂到 request.state。"""
     headers = getattr(request, "headers", {}) or {}
     trusted = bool(settings.gateway_trusted)
-    if hasattr(request.state, "client_cert"):
-        request.state.client_cert = None
+    request.state.client_cert = None
+    request.state.gateway_verified = False
     if not trusted:
         # 未声明信任网关时一律忽略 X-Client-Cert-*，防止绕过直连注入身份
         return
@@ -70,6 +70,9 @@ def verify_gateway(request: Request) -> None:
     token = headers.get(GATEWAY_TOKEN_HEADER, "")
     if not token or not hmac.compare_digest(token, str(settings.gateway_token or "")):
         raise HTTPException(status_code=401, detail="未经网关授权的请求")
+
+    # 仅通过共享令牌校验后，才允许下游信任网关注入的 X-Forwarded-* / 证书身份头
+    request.state.gateway_verified = True
 
     verify = headers.get(CERT_VERIFY_HEADER, "")
     subject = headers.get(CERT_SUBJECT_HEADER, "")

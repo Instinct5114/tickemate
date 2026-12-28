@@ -235,6 +235,25 @@ def main() -> int:
         assert g["client_cert_subject_hash"] and len(g["client_cert_subject_hash"]) == 12
         print(f"    证书指纹={g['client_cert_subject_hash']}、身份={bff.json()['identity']['username']}")
 
+        print("[2b] 经网关的 Cookie 写请求同源校验（退出登录 / 跨站拒绝）")
+        r_cross = s.post(gw_base + "/session/logout",
+                         headers={"Origin": "https://evil.example"},
+                         verify=ca, cert=client, timeout=10)
+        assert r_cross.status_code == 403, (r_cross.status_code, r_cross.text[:300])
+        fb_before = requests.get(api_base + "/health", headers=ha,
+                                 timeout=10).json()["fallbacks"]
+        base_cross = sum(v for k, v in fb_before.items() if "跨站" in str(k))
+        r_out = s.post(gw_base + "/session/logout",
+                       headers={"Origin": gw_base},
+                       verify=ca, cert=client, timeout=10)
+        assert r_out.status_code == 200, (r_out.status_code, r_out.text[:300])
+        assert s.get(gw_base + "/session/me", verify=ca, cert=client,
+                     timeout=10).status_code == 401
+        fb_after = requests.get(api_base + "/health", headers=ha,
+                                timeout=10).json()["fallbacks"]
+        assert sum(v for k, v in fb_after.items() if "跨站" in str(k)) == base_cross, fb_after
+        print("    同源 Origin 退出 200；跨站 Origin 403；同源退出未增加「跨站会话请求被拒绝」")
+
         print("[3] 网关统一注入安全响应头")
         for k in ("Strict-Transport-Security", "X-Content-Type-Options",
                   "X-Frame-Options", "Referrer-Policy", "Content-Security-Policy"):

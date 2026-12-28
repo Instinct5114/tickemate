@@ -114,6 +114,51 @@ def test_startup_validation_rejects_unsafe_gateway_config(
         gateway.validate_gateway_config()
 
 
+def test_gateway_cookie_write_uses_forwarded_host_for_same_origin(monkeypatch):
+    """经可信网关的 Cookie 写请求按 X-Forwarded-Host 判同源，不再误判 403。"""
+    monkeypatch.setattr(settings, "gateway_trusted", True)
+    monkeypatch.setattr(settings, "gateway_token", TOKEN)
+    monkeypatch.setattr(settings, "auth_enabled", True)
+    monkeypatch.setattr(settings, "login_enabled", False)
+    monkeypatch.setattr(settings, "api_keys", "test-gate-key-0123456789")
+    fwd = {
+        gateway.GATEWAY_TOKEN_HEADER: TOKEN,
+        "Host": "127.0.0.1:8000",
+        "X-Forwarded-Host": "127.0.0.1:8443",
+        "X-Forwarded-Proto": "https",
+        "Origin": "https://127.0.0.1:8443",
+    }
+    with TestClient(app) as c:
+        lr = c.post("/session/login", json={"username": "admin",
+                                            "password": "Admin@2026!"}, headers=fwd)
+        assert lr.status_code == 200, lr.text
+        # 跨站 Origin 与协议不一致仍被拒（且会话依然有效）
+        assert c.post("/session/logout", headers={
+            **fwd, "Origin": "https://evil.example"}).status_code == 403
+        assert c.post("/session/logout", headers={
+            **fwd, "Origin": "http://127.0.0.1:8443"}).status_code == 403
+        assert c.post("/session/logout", headers=fwd).status_code == 200
+
+
+def test_spoofed_forwarded_host_cannot_bypass_csrf(monkeypatch):
+    """未通过网关令牌校验时伪造 X-Forwarded-Host 不能绕过同源校验。"""
+    monkeypatch.setattr(settings, "gateway_trusted", False)
+    monkeypatch.setattr(settings, "auth_enabled", True)
+    monkeypatch.setattr(settings, "login_enabled", False)
+    monkeypatch.setattr(settings, "api_keys", "test-gate-key-0123456789")
+    with TestClient(app) as c:
+        lr = c.post("/session/login", json={"username": "admin",
+                                            "password": "Admin@2026!"})
+        assert lr.status_code == 200, lr.text
+        assert c.post("/session/logout", headers={
+            "Origin": "https://evil.example",
+            "X-Forwarded-Host": "evil.example",
+            "X-Forwarded-Proto": "https",
+        }).status_code == 403
+        assert c.post("/session/logout", headers={
+            "Origin": "http://testserver"}).status_code == 200
+
+
 def test_cert_subject_hash_is_stable():
     h = gateway.cert_subject_hash(SUBJECT)
     assert len(h) == 12 and h == gateway.cert_subject_hash(SUBJECT)

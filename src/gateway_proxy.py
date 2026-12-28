@@ -38,7 +38,7 @@ SECURITY_HEADERS = {
 }
 FORBIDDEN_FROM_CLIENT = frozenset({
     "x-client-cert-subject", "x-client-cert-verify", "x-client-cert-serial",
-    "x-gateway-token", "x-forwarded-for", "x-forwarded-proto",
+    "x-gateway-token", "x-forwarded-for", "x-forwarded-proto", "x-forwarded-host",
 })
 
 
@@ -112,6 +112,9 @@ class _ProxyHandler(BaseHTTPRequestHandler):
                 continue
             fwd[k] = v
         fwd[gw.GATEWAY_TOKEN_HEADER] = settings.gateway_token
+        # 把外部原始 Host 与协议传给后端，供 Cookie 写请求的同源校验使用；
+        # 浏览器 Origin 是 https://127.0.0.1:8443，而上游 Host 是 127.0.0.1:8000
+        fwd["X-Forwarded-Host"] = self.headers.get("Host", "")
         fwd["X-Forwarded-Proto"] = "https"
         fwd["X-Forwarded-For"] = self.client_address[0]
         fwd["Host"] = up.netloc
