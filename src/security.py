@@ -220,6 +220,8 @@ def client_ip_hash(request: Request) -> str:
 def validate_auth_config() -> None:
     """启动自检：鉴权开启但白名单为空时拒绝启动；生产还强制独立 SESSION_SECRET。"""
     from .session_keys import validate_session_keys
+    from .gateway import validate_gateway_config
+    validate_gateway_config()
     if settings.auth_enabled and not allowed_keys():
         raise RuntimeError(
             "AUTH_ENABLED=1 但 API_KEYS / DEMO_API_KEY 均为空，拒绝以无白名单状态启动；"

@@ -80,6 +80,10 @@ python3.11 scripts/verify_interview_demo.py
   - **演示**：用另一浏览器/无痕窗口再以 `admin` 登录两次（并发上限 3 时第 3 次登录会踢掉最早会话，原窗口刷新即跳回登录）；在卡片对某条会话点「踢出该会话」或「踢出该用户全部」→ 对应窗口立即 401，审计流水新增 `session.kick` / `session.kick_user`。
   - **讲解点**：吊销不再存进程内 `set`，而是 Redis ZSET + Hash（Lua 原子登记/踢人），跨实例与滚动发布一致；`SESSION_STATE_BACKEND=redis` 连不上时启动硬失败，绝不假装共享；`auto` 降级会在 `/health.session_state.degraded_reason` 如实披露。
   - **一键验收**：`python3.11 scripts/verify_session_state.py`（需真实 Redis，自动起两个共享同一 Redis 的实例，覆盖并发上限踢最早、跨实例吊销/踢人、在线列表一致、RBAC、审计与 strict 启动失败）。
+- **网关 / BFF + mTLS（生产第 4 步，1 分钟）**：进入「安全合规」→「网关与 mTLS」卡片，可看到信任网关开关、mTLS 强制状态、客户端证书指纹与 BFF 聚合说明。
+  - **一键验收**：`python scripts/verify_gateway.py`（自动签发临时 CA/服务端/客户端证书，起真实 uvicorn + TLS 网关，覆盖无证书握手失败、带证书登录与 BFF、安全响应头、防直连伪造、证书指纹审计、optional 灰度与不安全配置拒绝启动）。
+  - **本地页面实测（Windows cmd）**：先 `python scripts/gen_mtls_certs.py` 生成 `deploy/gateway/certs/client.p12`（密码 `changeit`，双击导入「当前用户 → 受信任的根证书颁发机构」需同时导入 `ca.crt`）；两个 cmd 窗口分别用 `set "GATEWAY_TRUSTED=1" && set "GATEWAY_TOKEN=dev-gateway-token-0123456789" && set "GATEWAY_MTLS_REQUIRED=1" && set "AUTH_ENABLED=1" && set "API_KEYS=local-gate-key-0123456789" && set "SESSION_SECRET=" && python -m uvicorn src.api:app --host 127.0.0.1 --port 8000` 与 `set "GATEWAY_TRUSTED=1" && set "GATEWAY_TOKEN=dev-gateway-token-0123456789" && set "GATEWAY_MTLS=on" && set "GATEWAY_CERT_DIR=deploy/gateway/certs" && python -m src.gateway_proxy` 启动；浏览器打开 `https://127.0.0.1:8443/`，卡片显示「已启用 / 开启 / 已验签 · 指纹 xxx」。若用 `GATEWAY_MTLS=optional` + `GATEWAY_MTLS_REQUIRED=0` 灰度启动，则无需装证书，卡片显示「无客户端证书」。
+  - **讲解点**：网关负责 TLS 终止、mTLS、HSTS/CSP 等统一安全头；网关清除客户端伪造的 `X-Client-Cert-*` 后重新注入，后端只在 `GATEWAY_TRUSTED=1` 且 `X-Gateway-Token` 常量时间比对通过时信任，直连后端伪造证书头返回 401（无令牌）/ 403（有令牌无证书）；证书 DN 只以 SHA-256 前 12 位入审计，不落明文。BFF `/bff/bootstrap` 一次往返返回身份/网关/会话状态/限流，减少前端扇出。生产用 `GATEWAY_TOKEN=... docker compose -f docker-compose.gateway.yml up -d --build`，其中 `api` 仅 `expose: 8000` 不映射宿主机端口，杜绝绕过 mTLS。
 - **Windows cmd 启动注意**：`set` 语句不要用 `set VAR=value &&` 形式（会把尾随空格带进变量值，导致 `PYTHONUTF8` 报 invalid）；一律写成 `set "VAR=value" && ...`，生产硬校验用 `set "SESSION_SECRET="` 真正置空。
 
 ### 幕 1 · 工单工作台：自动处理与多 Agent 分诊（5 分钟）

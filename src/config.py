@@ -88,9 +88,18 @@ class Settings:
     # 真实登录与 RBAC（生产第 1 步）：默认开；留空 AUTH_USERS 时使用内置演示账号并告警
     login_enabled: bool = _b("LOGIN_ENABLED", True)
     auth_users: str = os.getenv("AUTH_USERS", "")
+    # 网关 / BFF 与 mTLS（生产第 4 步）：默认不信任上游头，单机启动零影响
+    gateway_trusted: bool = _b("GATEWAY_TRUSTED", False)
+    gateway_token: str = os.getenv("GATEWAY_TOKEN", "")
+    gateway_mtls_required: bool = _b("GATEWAY_MTLS_REQUIRED", False)
+    gateway_mtls: str = os.getenv("GATEWAY_MTLS", "optional")  # on|optional|off
+    gateway_host: str = os.getenv("GATEWAY_HOST", "127.0.0.1")
+    gateway_port: int = int(os.getenv("GATEWAY_PORT", "8443"))
+    gateway_upstream: str = os.getenv("GATEWAY_UPSTREAM", "http://127.0.0.1:8000")
+    gateway_cert_dir: str = os.getenv("GATEWAY_CERT_DIR", "deploy/gateway/certs")
     # CORS 不默认通配：只允许本机演示页来源，生产用 CORS_ALLOW_ORIGINS 显式配置
     cors_allow_origins: str = os.getenv(
-        "CORS_ALLOW_ORIGINS", "http://127.0.0.1:8000,http://127.0.0.1:8501"
+        "CORS_ALLOW_ORIGINS", "http://127.0.0.1:8000,http://127.0.0.1:8501,https://127.0.0.1:8443"
     )
     # 限流默认开启：即使鉴权关闭，也能防匿名刷接口烧掉 LLM 额度。
     rate_limit_enabled: bool = _b("RATE_LIMIT_ENABLED", True)

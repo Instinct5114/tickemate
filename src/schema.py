@@ -190,3 +190,6 @@ class HealthOut(BaseModel):
     session_state: dict = Field(default_factory=dict,
                                 description="会话状态实况：backend/active_count/max_concurrent/"
                                 "degraded_reason，redis 表示吊销与并发限制跨实例共享")
+    gateway: dict = Field(default_factory=dict,
+                          description="网关/mTLS 实况：trusted_gateway/mtls_required/"
+                          "client_cert_present/client_cert_subject_hash（仅指纹）")

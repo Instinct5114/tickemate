@@ -17,7 +17,7 @@ from fastapi import Body, Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 
-from . import (__version__, audit, session_keys)
+from . import (__version__, audit, gateway, session_keys)
 from .audit import record_event as audit_record
 from .auth_users import ROLE_PERMISSIONS, authenticate
 from .cache import DRAFT_CACHE
@@ -69,7 +69,8 @@ app = FastAPI(
         "置信度不足转人工。"
     ),
     lifespan=lifespan,
-    dependencies=[Depends(guard)],  # 全局守卫：任何端点都不可能漏鉴权/限流
+    # 先校验网关信任边界，再走全局鉴权/限流：任何端点都不可能漏掉
+    dependencies=[Depends(gateway.verify_gateway), Depends(guard)],
 )
 
 app.add_middleware(
@@ -131,6 +132,8 @@ async def _count_and_audit(request: Request, call_next):
     action = ("auth.denied" if status == 401 else
               "rate.limited" if status == 429 else
               f"{request.method} {path}")
+    cert = getattr(request.state, "client_cert", None) or {}
+    cert_hash = cert.get("subject_hash", "") if isinstance(cert, dict) else ""
     audit_record(
         getattr(request.state, "actor", "anonymous"),
         action,
@@ -138,7 +141,7 @@ async def _count_and_audit(request: Request, call_next):
         method=request.method,
         path=path,
         status=status,
-        detail={"query": dict(request.query_params)},
+        detail={"query": dict(request.query_params), "client_cert": cert_hash},
         ip_hash=client_ip_hash(request),
     )
     return response
@@ -192,6 +195,32 @@ def session_me(request: Request, _=Depends(guard)):
             "sid": sess.get("sid", ""),
             "key_id": sess.get("kid", ""),
             "permissions": sorted(ROLE_PERMISSIONS.get(sess.get("role", ""), frozenset()))}
+
+
+@app.get("/bff/bootstrap")
+def bff_bootstrap(request: Request, _=Depends(guard)):
+    """BFF 首屏聚合：单次往返返回身份、网关/mTLS、会话状态与限流摘要，减少前端扇出。"""
+    sess = getattr(request.state, "session", None)
+    identity = (
+        {"auth_via": "api_key", "username": "api-client", "role": "admin",
+         "permissions": sorted(ROLE_PERMISSIONS["admin"])}
+        if not sess else
+        {"auth_via": sess.get("auth_via", "session"),
+         "username": str(sess.get("actor", "")).split(":", 1)[-1],
+         "role": sess.get("role", ""),
+         "sid": sess.get("sid", ""),
+         "key_id": sess.get("kid", ""),
+         "permissions": sorted(ROLE_PERMISSIONS.get(sess.get("role", ""), frozenset()))}
+    )
+    auth = auth_info()
+    return {
+        "identity": identity,
+        "gateway": gateway.client_cert_info(request),
+        "session_state": session_state.state_info(),
+        "rate_limit": limiter_info(),
+        "auth": {k: auth[k] for k in ("enabled", "session_enabled", "login_enabled",
+                                      "roles", "session_key_id", "session_key_source")},
+    }
 
 
 @app.get("/session/keys")
@@ -328,7 +357,7 @@ def _kb_info() -> dict:
 
 
 @app.get("/health", response_model=HealthOut)
-def health() -> HealthOut:
+def health(request: Request) -> HealthOut:
     # 确保 checkpointer 已初始化，/health 才能如实披露真实多轮记忆后端
     from .graph import get_graph
     get_graph()
@@ -350,6 +379,7 @@ def health() -> HealthOut:
         experiment=exp_mod.active_info(),
         prompt_registry=prompt_mod.registry_info(),
         session_state=session_state.state_info(),
+        gateway=gateway.client_cert_info(request),
     )
 
 

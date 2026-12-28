@@ -12,6 +12,8 @@ data/chroma/
 data/session_keys.json
 data/session_keys.json.tmp
 logs/
+# mTLS 私钥与自签证书绝不入库
+deploy/gateway/certs/
 .pytest_cache/
 .ruff_cache/
 .DS_Store

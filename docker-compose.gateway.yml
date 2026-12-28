@@ -1,0 +1,61 @@
+# 生产第 4 步：mTLS 网关模式（独立编排，api 不直接暴露宿主机端口）
+#
+# 前置：python scripts/gen_mtls_certs.py
+# 启动：GATEWAY_TOKEN=<至少16字符随机值> docker compose -f docker-compose.gateway.yml up -d --build
+# 访问：https://127.0.0.1:8443/（浏览器需安装 client.p12 才能通过 GATEWAY_MTLS=on）
+# 灰度：GATEWAY_MTLS=optional 可先允许无证书访问，同时透传已带证书的身份。
+services:
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  api:
+    image: ${IMAGE:-ghcr.io/instinct5114/tickemate:latest}
+    build:
+      context: .
+    command: uvicorn src.api:app --host 0.0.0.0 --port 8000
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      AUTH_ENABLED: ${AUTH_ENABLED:-1}
+      API_KEYS: ${API_KEYS:-}
+      LOGIN_ENABLED: ${LOGIN_ENABLED:-1}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      SESSION_STATE_BACKEND: ${SESSION_STATE_BACKEND:-auto}
+      REDIS_URL: redis://redis:6379/0
+      DB_BACKEND: ${DB_BACKEND:-auto}
+      GATEWAY_TRUSTED: "1"
+      GATEWAY_TOKEN: ${GATEWAY_TOKEN:?必须设置至少16字符的 GATEWAY_TOKEN}
+      GATEWAY_MTLS_REQUIRED: ${GATEWAY_MTLS_REQUIRED:-1}
+      COOKIE_SECURE: "1"
+    expose:
+      - "8000"          # 只走内网网关，不映射宿主机端口，杜绝绕过 mTLS 直连
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  gateway:
+    image: nginx:1.27-alpine
+    environment:
+      GATEWAY_TOKEN: ${GATEWAY_TOKEN:?必须设置至少16字符的 GATEWAY_TOKEN}
+      GATEWAY_MTLS_NGINX: ${GATEWAY_MTLS:-on}
+      # 只替换 GATEWAY_ 变量，避免 $host / $ssl_client_s_dn 等 nginx 变量被 envsubst 清空
+      NGINX_ENVSUBST_FILTER: "^GATEWAY_"
+    ports:
+      - "${GATEWAY_PORT:-8443}:8443"
+    volumes:
+      - ./deploy/gateway/nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./deploy/gateway/certs:/etc/nginx/certs:ro
+    depends_on:
+      - api
+    restart: unless-stopped

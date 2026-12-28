@@ -524,6 +524,7 @@ tr:last-child td{border-bottom:0}tbody tr:hover{background:#fafbfe}
           <div>
             <div class="card"><div class="card-head"><h2>会话签名密钥</h2><span class="desc" id="sk-desc"></span></div><div class="card-body" id="session-key-box"></div></div>
             <div class="card"><div class="card-head"><h2>在线会话与强制下线</h2><span class="desc">Redis 跨实例共享</span></div><div class="card-body" id="session-state-box"></div></div>
+            <div class="card"><div class="card-head"><h2>网关与 mTLS</h2><span class="desc">BFF 首屏聚合</span></div><div class="card-body" id="gateway-box"></div></div>
             <div class="card"><div class="card-head"><h2>留存与主体删除</h2></div><div class="card-body" id="comp-ops"></div></div>
             <div class="card"><div class="card-head"><h2>审计流水</h2><span class="desc" id="audit-stats"></span></div>
               <div class="tablewrap"><table><thead><tr><th>时间</th><th>动作</th><th>对象</th><th>操作人指纹</th><th>状态</th></tr></thead><tbody id="audit-rows"></tbody></table></div>
@@ -582,10 +583,10 @@ function toast(msg, tone='info'){
   clearTimeout(t._h); t._h=setTimeout(()=>t.classList.remove('show'),3600);
 }
 function reqHeaders(extra={}){ return Object.assign({'Content-Type':'application/json'}, extra); }
-function forceLogin(){
+function forceLogin(clearPassword=true){
   $('login-overlay').classList.remove('hide');
   const badge=$('user-badge'); if(badge) badge.textContent='未登录';
-  $('login-password').value='';
+  if(clearPassword) $('login-password').value='';
 }
 async function api(path, opts={}){
   const r = await fetch(path, Object.assign({credentials:'same-origin', headers:reqHeaders()}, opts));
@@ -993,6 +994,7 @@ async function loadCost(){
 async function loadCompliance(){
   loadSessionKeys();
   loadSessionState();
+  loadGateway();
   try{
     const [c,a]=await Promise.all([api('/compliance/check'),api('/audit/events?limit=20')]);
     const items=c.items||c.checks||[];
@@ -1068,6 +1070,20 @@ async function loadSessionKeys(){
     box.innerHTML='<div class="hint">当前角色无权查看或轮换会话密钥（仅 admin）。<br>'+esc(e.message)+'</div>';
   }
 }
+async function loadGateway(){
+  const box=$('gateway-box'); if(!box) return;
+  try{
+    const b=await api('/bff/bootstrap'), g=b.gateway||{};
+    box.innerHTML=`<div class="kv">${kvRows({
+      '信任网关': g.trusted_gateway?'已启用（仅接受带共享令牌的转发）':'未启用（单机直连）',
+      'mTLS 强制': g.mtls_required?'开启（必须有客户端证书）':'关闭',
+      '客户端证书': g.client_cert_present?('已验签 · 指纹 '+g.client_cert_subject_hash):'无客户端证书',
+      '当前身份': (b.identity&&b.identity.username)||'—',
+      'BFF 聚合': '身份 / 网关 / 会话状态 / 限流一次往返'
+    })}</div>
+    <div class="hint">网关负责 TLS 终止、mTLS 与安全响应头，证书身份只经共享令牌注入后端并留指纹审计；直连伪造证书头返回 401。</div>`;
+  }catch(e){ box.innerHTML='<div class="hint">'+esc(e.message)+'</div>'; }
+}
 async function loadSessionState(){
   const box=$('session-state-box'); if(!box) return;
   try{
@@ -1140,8 +1156,11 @@ $('btn-login').onclick=async()=>{
 };
 $('login-password').onkeydown=e=>{ if(e.key==='Enter') $('btn-login').click(); };
 async function boot(){
-  try{ const me=await api('/session/me'); await enterConsole(me); }
-  catch(e){ forceLogin(); }
+  try{
+    const r=await fetch('/session/me',{credentials:'same-origin',headers:reqHeaders()});
+    if(!r.ok){ forceLogin(false); return; }   // 首屏未登录：不清除用户正在输入的密码
+    await enterConsole(await r.json());
+  }catch(e){ forceLogin(false); }
 }
 boot();
 </script>
