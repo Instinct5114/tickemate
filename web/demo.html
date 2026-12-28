@@ -581,14 +581,21 @@ function toast(msg, tone='info'){
   clearTimeout(t._h); t._h=setTimeout(()=>t.classList.remove('show'),3600);
 }
 function reqHeaders(extra={}){ return Object.assign({'Content-Type':'application/json'}, extra); }
+function forceLogin(){
+  $('login-overlay').classList.remove('hide');
+  const badge=$('user-badge'); if(badge) badge.textContent='未登录';
+  $('login-password').value='';
+}
 async function api(path, opts={}){
   const r = await fetch(path, Object.assign({credentials:'same-origin', headers:reqHeaders()}, opts));
   const text = await r.text();
   let data = text;
   try { data = text ? JSON.parse(text) : {}; } catch(e) {}
   if(!r.ok){
+    const expired = r.status===401 && path!=='/session/login';
+    if(expired) forceLogin();  // 任意请求 401 都回登录页，不只整页刷新
     const detail = (data && typeof data==='object') ? (data.detail || JSON.stringify(data)) : data;
-    const prefix = (r.status===401 && path!=='/session/login') ? '401 会话失效，请重新登录：' : '';
+    const prefix = expired ? '401 会话失效，请重新登录：' : '';
     throw new Error(prefix + (detail || r.statusText));
   }
   return data;
@@ -1107,7 +1114,7 @@ $('btn-login').onclick=async()=>{
 $('login-password').onkeydown=e=>{ if(e.key==='Enter') $('btn-login').click(); };
 async function boot(){
   try{ const me=await api('/session/me'); await enterConsole(me); }
-  catch(e){ $('login-overlay').classList.remove('hide'); }
+  catch(e){ forceLogin(); }
 }
 boot();
 </script>
