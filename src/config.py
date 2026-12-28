@@ -74,9 +74,17 @@ class Settings:
     demo_api_key: str = os.getenv("DEMO_API_KEY", "")  # 演示控制台服务端签发会话所用凭据（前端不可见）
     # 服务端会话（前端零密钥）：GET / 自动下发 HttpOnly Cookie，浏览器不接触 API_KEYS
     session_enabled: bool = _b("SESSION_ENABLED", True)
-    session_secret: str = os.getenv("SESSION_SECRET", "")  # 留空则从服务端白名单派生
+    # 会话签名密钥（生产第 2 步）：与 API_KEYS 完全解耦，逗号分隔多值时第一个签发、其余仅验签
+    session_secret: str = os.getenv("SESSION_SECRET", "")
+    session_key_file: str = os.getenv("SESSION_KEY_FILE", "./data/session_keys.json")
+    session_rotate_grace: int = int(os.getenv("SESSION_ROTATE_GRACE", "0"))  # 轮换后旧密钥验签宽限秒
+    session_secret_required: bool = _b("SESSION_SECRET_REQUIRED", False)
+    app_env: str = os.getenv("APP_ENV", "dev")  # prod/production 时强制显式配置 SESSION_SECRET
     session_ttl: int = int(os.getenv("SESSION_TTL", "28800"))
     cookie_secure: bool = _b("COOKIE_SECURE", False)       # HTTPS 部署时打开
+    # 真实登录与 RBAC（生产第 1 步）：默认开；留空 AUTH_USERS 时使用内置演示账号并告警
+    login_enabled: bool = _b("LOGIN_ENABLED", True)
+    auth_users: str = os.getenv("AUTH_USERS", "")
     # CORS 不默认通配：只允许本机演示页来源，生产用 CORS_ALLOW_ORIGINS 显式配置
     cors_allow_origins: str = os.getenv(
         "CORS_ALLOW_ORIGINS", "http://127.0.0.1:8000,http://127.0.0.1:8501"

@@ -8,6 +8,9 @@ venv/
 *.db-wal
 *.sqlite3
 data/chroma/
+# 会话签名密钥文件含密钥明文，绝不入库（生产请改用 SESSION_SECRET 环境变量）
+data/session_keys.json
+data/session_keys.json.tmp
 logs/
 .pytest_cache/
 .ruff_cache/

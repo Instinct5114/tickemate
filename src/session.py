@@ -1,10 +1,11 @@
 """服务端会话（前端零密钥）：浏览器只拿 HttpOnly Cookie，永不接触 API_KEYS。
 
 设计：
-- GET / 由服务端签发短期签名令牌并写入 HttpOnly + SameSite=Lax Cookie；
-- 令牌为 base64url(payload).base64url(HMAC-SHA256(secret, payload))，
-  secret 优先取 SESSION_SECRET，未配置时从服务端白名单派生（避免新增必填项）；
+- 登录后由服务端签发短期签名令牌并写入 HttpOnly + SameSite=Lax Cookie；
+- 令牌为 base64url(payload).base64url(HMAC-SHA256(key, payload))，payload 带 kid，
+  签名密钥来自 session_keys（独立 SESSION_SECRET 或密钥文件），与 API_KEYS 彻底解耦；
 - 支持服务端吊销（退出登录），写请求由 guard 做同源 Origin 校验防 CSRF；
+- 支持密钥轮换：新会话用新 kid 签发，旧会话按宽限期继续验签，到期自然失效；
 - 程序化调用仍走 X-API-Key / Authorization: Bearer，两条路径互不干扰。
 """
 from __future__ import annotations
@@ -20,18 +21,10 @@ from typing import Any
 
 from fastapi import Request
 
+from . import session_keys
 from .config import settings
-from .security import allowed_keys, key_fingerprint
 
 SESSION_COOKIE = "tickemate_session"
-
-
-def _secret() -> bytes:
-    explicit = (settings.session_secret or "").strip()
-    if explicit:
-        return explicit.encode("utf-8")
-    seed = "|".join(sorted(allowed_keys())) or "tickemate-dev-session"
-    return hashlib.sha256(("tickemate-session:" + seed).encode("utf-8")).digest()
 
 
 def _b64e(raw: bytes) -> str:
@@ -42,8 +35,9 @@ def _b64d(s: str) -> bytes:
     return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
 
 
-def _sign(payload_b64: str) -> str:
-    return _b64e(hmac.new(_secret(), payload_b64.encode("ascii"), hashlib.sha256).digest())
+def _sign(payload_b64: str, secret: str) -> str:
+    return _b64e(hmac.new(secret.encode("utf-8"), payload_b64.encode("ascii"),
+                          hashlib.sha256).digest())
 
 
 class SessionManager:
@@ -53,26 +47,35 @@ class SessionManager:
         self._revoked: set[str] = set()
         self._lock = threading.Lock()
 
-    def issue(self, actor: str = "console") -> str:
+    def issue(self, actor: str = "console", **extra: Any) -> str:
         now = int(time.time())
+        kid, secret = session_keys.active_key()
         payload = {
             "sid": secrets.token_hex(12),
+            "kid": kid,
             "actor": actor,
             "iat": now,
             "exp": now + int(settings.session_ttl),
         }
+        payload.update(extra)
         p = _b64e(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
-        return p + "." + _sign(p)
+        return p + "." + _sign(p, secret)
 
     def verify(self, token: str | None) -> dict[str, Any] | None:
         if not token or "." not in token:
             return None
         p, sig = token.rsplit(".", 1)
-        if not hmac.compare_digest(sig, _sign(p)):
-            return None
         try:
             payload = json.loads(_b64d(p))
         except Exception:  # noqa: BLE001 - 非法令牌一律视为未鉴权
+            return None
+        if not isinstance(payload, dict):
+            return None
+        kid = payload.get("kid")
+        secret = session_keys.key_for_kid(kid) if isinstance(kid, str) else None
+        if not secret:
+            return None
+        if not hmac.compare_digest(sig, _sign(p, secret)):
             return None
         sid, exp = payload.get("sid"), payload.get("exp")
         if not isinstance(sid, str) or not isinstance(exp, (int, float)):
@@ -95,9 +98,17 @@ _manager = SessionManager()
 
 
 def issue_session() -> str:
+    """匿名签发（仅非登录模式或测试用）；登录模式走 issue_user_session。"""
+    from .security import allowed_keys, key_fingerprint
     keys = sorted(allowed_keys())
     actor = "key:" + key_fingerprint(keys[0]) if keys else "console"
     return _manager.issue(actor=actor)
+
+
+def issue_user_session(user: dict[str, Any]) -> str:
+    """按已认证的登录用户签发带角色声明的会话；审计 actor 落真实用户。"""
+    return _manager.issue(actor=f"user:{user['username']}",
+                          role=user["role"], auth_via="password")
 
 
 def verify_session(token: str | None) -> dict[str, Any] | None:

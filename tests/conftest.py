@@ -28,6 +28,12 @@ _test_env = {
     "AUTH_ENABLED": "0",                 # 单测隔离；鉴权默认开与失败路径由 test_compliance.py 专测
     "API_KEYS": "",
     "DEMO_API_KEY": "",
+    "LOGIN_ENABLED": "0",                # 单测隔离；真实登录与 RBAC 由 test_auth_users.py 专测
+    "AUTH_USERS": "",
+    "APP_ENV": "dev",
+    "SESSION_SECRET": "",                 # 单测默认走临时密钥文件，不读开发机 env
+    "SESSION_KEY_FILE": os.path.join(TMP, "session_keys.json"),
+    "SESSION_ROTATE_GRACE": "0",
 }
 if not _IS_INTEGRATION:
     _test_env.update({

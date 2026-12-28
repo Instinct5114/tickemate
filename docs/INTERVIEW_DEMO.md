@@ -15,7 +15,17 @@ scripts\dev_sync.bat start
 # 打开 http://localhost:8000/
 ```
 
-若 `.env` 开启了 `AUTH_ENABLED=1`（默认），**无需在页面填写任何 API Key**：打开 `http://localhost:8000/` 时服务端自动签发 HttpOnly 会话 Cookie，浏览器通过同源 Cookie 完成鉴权，前端代码与 localStorage 都不接触密钥。程序化调用（CI / SDK / 验收脚本）仍可走 `X-API-Key`；点右上角「退出」可吊销会话并清除 Cookie。
+若 `.env` 开启了 `AUTH_ENABLED=1`（默认），**页面无需填写任何 API Key**：打开 `http://localhost:8000/` 先进入登录页，输入账号密码后由服务端签发带 `user_id / role` 的 HttpOnly 会话 Cookie；浏览器不接触密钥，审计日志落真实用户。程序化调用（CI / SDK / 验收脚本）仍走 `X-API-Key`（等价 admin）。
+
+**会话签名密钥与 `API_KEYS` 完全解耦**：`SESSION_SECRET` 留空时首次启动自动生成 32 字节随机密钥落盘 `data/session_keys.json`（0600）；显式配置时支持逗号分隔多值（第一个签发、其余仅验签）做平滑轮换；`APP_ENV=prod` 或 `SESSION_SECRET_REQUIRED=1` 时强制显式配置 32+ 字符随机值，否则拒绝启动。生成新密钥用 `python scripts/rotate_session_secret.py`。
+
+本地演示账号（生产请用 `scripts/gen_user_hash.py` 生成 `AUTH_USERS` 覆盖）：
+
+| 用户名 | 密码 | 角色 | 权限 |
+|---|---|---|---|
+| `admin` | `Admin@2026!` | 管理员 | 全部读写 + 治理（实验/Prompt/合规/KB 发布） |
+| `operator` | `Operator@2026!` | 坐席 | 工单、人工队列、反馈、难例、KB 重建 |
+| `viewer` | `Viewer@2026!` | 只读 | 所有 GET，写操作返回 403 |
 
 **推荐演示模式**：`USE_LLM=0`（离线兜底，稳定可复现、零费用）+ `EMBEDDING_BACKEND=keyword`（或已配千问 key 时用 `hybrid`）。若现场要用真实 DeepSeek，把 `USE_LLM=1` 并填 `DEEPSEEK_API_KEY`，此时部分用例的草稿措辞会变化，但**契约与业务口径不会变**。
 
@@ -54,11 +64,15 @@ python3.11 scripts/verify_interview_demo.py
 
 ## 2. 分幕演示脚本（页面顺序 = 左侧导航顺序）
 
-### 幕 0 · 顶栏与鉴权（1 分钟）
+### 幕 0 · 登录、RBAC 与审计身份（2 分钟）
 
-- **操作**：打开首页后看顶栏状态灯与「会话鉴权」标识；用浏览器 DevTools → Application → Cookies 查看 `tickemate_session` 为 `HttpOnly / SameSite=Lax`；点右上角「退出」再刷新，或用 curl 不带凭据直接调 `POST /tickets/process`。
-- **看到**：退出后会话被服务端吊销，无凭据接口返回 `401 无效或缺失的 API Key`；重新打开首页即自动签发新会话。
-- **讲解**：`AUTH_ENABLED=1` 是默认配置，空白名单时服务直接拒绝启动；浏览器端零密钥（不落 localStorage、不出现在 JS 与 Network 明文里），程序化调用走 `X-API-Key`，库里只留 SHA-256 指纹，审计日志不记明文；写请求还做同源 Origin 校验防 CSRF。
+- **操作 1**：打开首页 → 输入错误密码 → 再用 `viewer / Viewer@2026!` 登录 → 在工单工作台点「开始处理」。
+- **看到**：错误密码提示 `用户名或密码错误`；viewer 顶栏显示 `viewer · 只读`，提交工单返回 `当前角色无权执行该操作`（403）。
+- **操作 2**：点「退出」→ 重新用 `admin / Admin@2026!` 登录 → DevTools → Application → Cookies 查看 `tickemate_session` 为 `HttpOnly / SameSite=Lax`，提交一条工单 → 打开「安全合规」看审计流水。
+- **看到**：审计 `actor` 为 `user:admin`（真实用户，不再是共享白名单指纹），并有 `auth.login_ok` / `auth.login_denied` 记录；治理写操作仅 admin 可执行，operator 提交实验会被 403 拦截。
+- **讲解**：密码在服务端仅存 PBKDF2-HMAC-SHA256（24 万次迭代）派生哈希；浏览器零密钥；程序化调用走 `X-API-Key`（等价 admin，不破坏 CI/SDK）；写请求做同源 Origin 校验防 CSRF；退出即服务端吊销会话。
+- **会话密钥轮换演示（生产第 2 步，1 分钟）**：进入「安全合规」→「会话签名密钥」卡片，可看到当前签发 `kid`、来源（文件托管 / 环境变量托管）、验签可用密钥数与轮换宽限；在宽限框填 `300` 点「轮换会话密钥」→ 新 `kid` 生效、旧密钥进入 `retired` 并显示验签截止时间，当前页面仍可继续操作（宽限期内）；若填 `0` 则轮换后当前会话立即 401，需重新登录。**讲解点**：会话密钥独立于门禁 `API_KEYS`，改 `API_KEYS` 不会踢掉在线会话，反之亦然；`kill` 用 `SESSION_SECRET=<new>,<old>` + 重启做配置驱动轮换，旧值保留到旧会话自然过期后删除；`APP_ENV=prod` 缺失或弱密钥直接拒绝启动，杜绝假安全；生产环境变量托管时运行期轮换返回 409，提示走 `scripts/rotate_session_secret.py`。宽限期到期后无需重启即自动失效，多实例共享密钥文件时一处轮换、其余实例自动感知。
+- **一键验收**：`python3.11 scripts/verify_session_keys.py`（自动起多个真实 uvicorn 实例，覆盖 RBAC、跨实例共享验签、宽限期到期即时失效、审计、env 托管 409、prod 拒绝启动与轮换脚本）。
 
 ### 幕 1 · 工单工作台：自动处理与多 Agent 分诊（5 分钟）
 
@@ -147,7 +161,7 @@ python3.11 scripts/verify_interview_demo.py
 
 治理菜单 →「安全合规」（对应 `G24`–`G27`）。
 
-- 展示固定 **9 项**实测自检清单（每项有实测证据与失败修复动作）、审计哈希链校验、留存清理（默认 `dry_run`）、主体删除、脱敏审计流水。
+- 展示固定 **9 项**实测自检清单（每项有实测证据与失败修复动作）、**会话签名密钥环**（kid / 来源 / 轮换）、审计哈希链校验、留存清理（默认 `dry_run`）、主体删除、脱敏审计流水。
 - **讲解**：dev 环境第 9 项标 `skipped` 并说明需要真实 PG/Redis 才实测，不虚报通过；默认 `AUTH_ENABLED=1`、空白名单硬失败；PII 入库前脱敏、审计 detail 再脱敏；哈希链可检测篡改与断链。
 
 ### 幕 11 · 运行监控（2 分钟）

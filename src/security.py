@@ -28,6 +28,7 @@ from .logging_conf import log
 # 监控抓取、健康检查与演示首页公开；其余所有端点由全局依赖 guard 覆盖
 PUBLIC_PATHS = frozenset({
     "/", "/health", "/metrics", "/docs", "/openapi.json", "/redoc",
+    "/session/login",
 })
 
 
@@ -217,16 +218,20 @@ def client_ip_hash(request: Request) -> str:
 
 
 def validate_auth_config() -> None:
-    """启动自检：鉴权开启但白名单为空时拒绝启动，杜绝假安全。"""
+    """启动自检：鉴权开启但白名单为空时拒绝启动；生产还强制独立 SESSION_SECRET。"""
+    from .session_keys import validate_session_keys
     if settings.auth_enabled and not allowed_keys():
         raise RuntimeError(
             "AUTH_ENABLED=1 但 API_KEYS / DEMO_API_KEY 均为空，拒绝以无白名单状态启动；"
             "请在 .env 设置 API_KEYS=<至少一把足够随机的 key>"
         )
+    validate_session_keys()
 
 
 def auth_info() -> dict:
     """给 /health 与合规自检披露鉴权真实配置，不泄露 key 内容。"""
+    from .session_keys import info as session_key_info
+    keys = session_key_info()
     return {
         "enabled": bool(settings.auth_enabled),
         "key_count": len(allowed_keys()),
@@ -234,6 +239,12 @@ def auth_info() -> dict:
         "header": "X-API-Key 或 Authorization: Bearer",
         "session_enabled": bool(settings.session_enabled and settings.auth_enabled),
         "session_cookie": "tickemate_session",
+        "login_enabled": bool(settings.login_enabled and settings.auth_enabled),
+        "roles": ["admin", "operator", "viewer"],
+        "session_key_id": keys["active_kid"],
+        "session_key_source": keys["source"],
+        "session_key_count": keys["key_count"],
+        "session_key_env_managed": keys["env_managed"],
     }
 
 
@@ -275,6 +286,7 @@ def guard(
     1) 显式 X-API-Key / Bearer：供 CI、SDK、验收脚本等程序化调用；
     2) HttpOnly 会话 Cookie：供演示控制台，浏览器不接触任何明文 API Key。
     """
+    from .auth_users import check_role
     from .session import session_from_request, verify_session
 
     path = getattr(getattr(request, "url", None), "path", "") or ""
@@ -296,13 +308,18 @@ def guard(
         else:
             token = session_from_request(request) if settings.session_enabled else None
             session = verify_session(token) if token else None
-            if not session:
+            # 开启真实登录后，只有经账号密码签发的用户会话可访问；匿名自动签发会话一律拒绝
+            if not session or (settings.login_enabled and not session.get("role")):
                 log("warning", "鉴权失败", actor=actor, path=path)
                 raise HTTPException(status_code=401, detail="无效或缺失的 API Key")
             if not _same_origin_write(request):
                 log("warning", "跨站会话请求被拒绝", actor=actor, path=path)
                 raise HTTPException(status_code=403, detail="跨站请求被拒绝")
-            actor = f"session:{session.get('actor', 'console')}"
+            actor = str(session.get("actor") or "anonymous")
+            if settings.login_enabled and not check_role(str(session.get("role", "")),
+                                                         request.method, path):
+                log("warning", "RBAC 权限不足", actor=actor, path=path)
+                raise HTTPException(status_code=403, detail="当前角色无权执行该操作")
             if hasattr(request, "state"):
                 request.state.actor = actor
                 request.state.session = session

@@ -13,12 +13,13 @@ import os
 from contextlib import asynccontextmanager
 from typing import Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Body, Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 
-from . import __version__, audit
+from . import (__version__, audit, session_keys)
 from .audit import record_event as audit_record
+from .auth_users import ROLE_PERMISSIONS, authenticate
 from .cache import DRAFT_CACHE
 from .compliance import compliance_check, delete_subject, purge_expired
 from .config import settings
@@ -39,9 +40,10 @@ from .metrics import inc as metric_inc, render as render_metrics
 from .pii import mask_pii
 from .rag import get_kb, load_kb_chunks_managed, rebuild_index
 from .schema import ExperimentIn, HealthOut, PromptVersionIn, TicketIn, TicketOut
-from .security import (allowed_keys, auth_info, client_ip_hash, guard, limiter_info,
+from .security import (auth_info, client_ip_hash, guard, limiter_info,
                        validate_auth_config)
-from .session import SESSION_COOKIE, cookie_kwargs, issue_session, revoke_session, session_from_request, verify_session
+from .session import (SESSION_COOKIE, cookie_kwargs, issue_user_session,
+                      revoke_session, session_from_request)
 from .storage import storage_info
 from .tools import ALL_TOOLS
 
@@ -148,18 +150,84 @@ def prometheus_metrics() -> str:
 
 
 @app.get("/", response_class=HTMLResponse)
-def demo_home(request: Request):
-    """单端口演示首页：打开根路径即可交互体验整条 Agent 链路。
+def demo_home():
+    """单端口演示首页：用 FileResponse 实时读 web/demo.html，改样式不必重启容器。
 
-    用 FileResponse 从磁盘实时读 web/demo.html：改样式不必重编 Python/重启容器。
-    前端零密钥：鉴权开启时由服务端下发 HttpOnly 会话 Cookie，浏览器不接触 API_KEYS。
+    前端零密钥：登录后由服务端下发 HttpOnly 用户会话，页面不接触 API_KEYS。
     """
     from .demo_page import demo_html_path
-    response = FileResponse(demo_html_path(), media_type="text/html")
-    if settings.auth_enabled and settings.session_enabled and allowed_keys():
-        if not verify_session(session_from_request(request)):
-            response.set_cookie(value=issue_session(), **cookie_kwargs())
-    return response
+    return FileResponse(demo_html_path(), media_type="text/html")
+
+
+@app.post("/session/login")
+def session_login(payload: dict, request: Request):
+    """账号密码登录（公开路径）：PBKDF2 校验后签发带 user_id / role 的 HttpOnly 会话。"""
+    username = str(payload.get("username") or "").strip()
+    password = str(payload.get("password") or "")
+    user = authenticate(username, password)
+    if not user:
+        audit_record(f"user:{username or 'anonymous'}", "auth.login_denied",
+                     target=username, method="POST", path="/session/login", status=401)
+        raise HTTPException(status_code=401, detail="用户名或密码错误")
+    resp = JSONResponse({"username": user["username"], "role": user["role"],
+                         "permissions": sorted(ROLE_PERMISSIONS[user["role"]])})
+    resp.set_cookie(value=issue_user_session(user), **cookie_kwargs())
+    audit_record(f"user:{user['username']}", "auth.login_ok",
+                 target=user["username"], method="POST", path="/session/login",
+                 status=200, detail={"role": user["role"]})
+    return resp
+
+
+@app.get("/session/me")
+def session_me(request: Request, _=Depends(guard)):
+    """当前身份与角色；程序化 X-API-Key 调用等价 admin。"""
+    sess = getattr(request.state, "session", None)
+    if not sess:
+        return {"auth_via": "api_key", "username": "api-client", "role": "admin",
+                "permissions": sorted(ROLE_PERMISSIONS["admin"])}
+    return {"auth_via": sess.get("auth_via", "session"),
+            "username": str(sess.get("actor", "")).split(":", 1)[-1],
+            "role": sess.get("role", ""),
+            "key_id": sess.get("kid", ""),
+            "permissions": sorted(ROLE_PERMISSIONS.get(sess.get("role", ""), frozenset()))}
+
+
+@app.get("/session/keys")
+def session_keys_info(request: Request, _=Depends(guard)):
+    """会话签名密钥环元信息（仅管理员）：只暴露 kid / 来源 / 状态，绝不返回密钥明文。"""
+    _require_admin(request)
+    info = session_keys.info()
+    return {"active_kid": info["active_kid"], "source": info["source"],
+            "env_managed": info["env_managed"], "key_count": info["key_count"],
+            "rotate_grace_seconds": info["rotate_grace_seconds"],
+            "key_file": info["key_file"], "keys": info["keys"]}
+
+
+@app.post("/session/keys/rotate")
+def session_keys_rotate(request: Request, payload: dict = Body(default={}),
+                        _=Depends(guard)):
+    """轮换会话签名密钥（仅管理员）：新会话用新 kid，旧会话按宽限期继续验签。"""
+    _require_admin(request)
+    raw_grace = payload.get("grace_seconds") if isinstance(payload, dict) else None
+    try:
+        grace = int(raw_grace) if raw_grace is not None else None
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="grace_seconds 必须为整数秒")
+    if grace is not None and (grace < 0 or grace > 30 * 86400):
+        raise HTTPException(status_code=400, detail="grace_seconds 取值范围 0 ~ 2592000")
+    actor = getattr(request.state, "actor", "anonymous")
+    try:
+        result = session_keys.rotate(grace)
+    except session_keys.EnvManagedSecret as e:
+        audit_record(actor, "session.keys.rotate_denied", target="session-keyring",
+                     method="POST", path="/session/keys/rotate", status=409)
+        raise HTTPException(status_code=409, detail=str(e))
+    audit_record(actor, "session.keys.rotate", target=result["new_kid"],
+                 method="POST", path="/session/keys/rotate", status=200,
+                 detail={"new_kid": result["new_kid"],
+                         "retired_kids": result["retired_kids"],
+                         "grace_seconds": result["grace_seconds"]})
+    return {**result, "info": session_keys.info()}
 
 
 @app.post("/session/logout")
@@ -169,6 +237,13 @@ def session_logout(request: Request, _=Depends(guard)):
     resp = JSONResponse({"ok": True})
     resp.delete_cookie(key=SESSION_COOKIE, path="/")
     return resp
+
+
+def _require_admin(request: Request) -> None:
+    """会话路径下仅 admin 可操作；X-API-Key 程序化调用等价 admin，不受影响。"""
+    sess = getattr(request.state, "session", None)
+    if sess is not None and sess.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="仅管理员可操作会话密钥")
 
 
 def _build_info() -> dict:
