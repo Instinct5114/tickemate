@@ -48,6 +48,21 @@ def test_concurrent_limit_kicks_oldest_session(isolate_state):
     assert len(st.active_sessions("admin")) == 2
 
 
+def test_issue_uses_strictly_increasing_timestamp_within_same_second(isolate_state, monkeypatch):
+    """同一秒内连续三次登录，必须按真实先后踢掉最早会话，而非按 sid 字典序。"""
+    monkeypatch.setattr(session_mod, "_manager", session_mod.SessionManager())
+    user = {"username": "admin", "role": "admin"}
+    t1 = session_mod.issue_user_session(user)
+    i1 = session_mod.verify_session(t1)["iat"]
+    t2 = session_mod.issue_user_session(user)
+    i2 = session_mod.verify_session(t2)["iat"]
+    t3 = session_mod.issue_user_session(user)
+    i3 = session_mod.verify_session(t3)["iat"]
+    assert i1 < i2 < i3
+    assert session_mod.verify_session(t1) is None        # 最早会话被踢
+    assert session_mod.verify_session(t2) and session_mod.verify_session(t3)
+
+
 def test_revoke_kick_and_kick_user(isolate_state):
     st = isolate_state
     st.register(_payload("a1", user="admin"), True)

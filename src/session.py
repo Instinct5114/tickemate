@@ -46,9 +46,18 @@ class SessionManager:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._last_iat = 0.0
+
+    def _issued_at(self) -> float:
+        # 秒级 iat 会让同一秒内的多次登录无法区分先后，并发上限踢错会话；
+        # 用浮点时间戳并在单进程内保证严格递增，供 Redis Lua 按登录先后排序。
+        with self._lock:
+            now = max(time.time(), self._last_iat + 1e-6)
+            self._last_iat = now
+            return now
 
     def issue(self, actor: str = "console", enforce_limit: bool = False, **extra: Any) -> str:
-        now = int(time.time())
+        now = self._issued_at()
         kid, secret = session_keys.active_key()
         payload = {
             "sid": secrets.token_hex(12),
