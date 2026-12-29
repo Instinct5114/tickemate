@@ -194,7 +194,7 @@ def enqueue(
     code = reason_code if reason_code in REASON_POLICY else "UNKNOWN"
     label, default_sla = REASON_POLICY[code]
     sla = int(sla_minutes or default_sla)
-    with get_conn() as conn:
+    with get_conn(immediate=True) as conn:
         if decision_id and decision_id > 0:
             exists = conn.execute(
                 "SELECT id FROM human_queue WHERE decision_id=?", (decision_id,)
@@ -288,7 +288,7 @@ def append_customer_supplement(queue_id: int, text: str) -> None:
     content = (text or "").strip()
     if not content:
         return
-    with get_conn() as conn:
+    with get_conn(immediate=True) as conn:
         row = conn.execute("SELECT note FROM human_queue WHERE id=?", (queue_id,)).fetchone()
         if not row:
             return
@@ -412,7 +412,7 @@ def add_note(queue_id: int, note: str, actor: str = "") -> dict:
     """追加处置备注，不改动工单状态。"""
     if not note.strip():
         raise ValueError("备注不能为空")
-    with get_conn() as conn:
+    with get_conn(immediate=True) as conn:
         row = _require_status(conn, queue_id, ALL_STATUSES)
         merged = (row.get("note") or "")
         merged = (merged + "\n" if merged else "") + note.strip()

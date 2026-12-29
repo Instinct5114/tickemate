@@ -341,10 +341,12 @@ def _ensure_dir(path: str) -> None:
 
 
 @contextmanager
-def get_conn() -> Iterator[sqlite3.Connection]:
+def get_conn(immediate: bool = False) -> Iterator[sqlite3.Connection]:
     """连接上下文：按配置返回 SQLite 或 PostgreSQL 连接，用完提交/关闭、出错回滚。
 
     SQLite 并发加固：WAL 模式 + busy_timeout（单机上限）；
+    immediate=True 用 BEGIN IMMEDIATE 抢占写锁，保护「先查后写」的读-改-写
+    场景（人工入队、客户补充、备注），避免用户连发多条时并发升级锁失败或丢消息；
     多实例生产配 DATABASE_URL + psycopg 切 PostgreSQL，业务 SQL 无需改动。
     """
     from .storage import get_pg_conn, resolve_backend
@@ -353,13 +355,19 @@ def get_conn() -> Iterator[sqlite3.Connection]:
             yield pg  # type: ignore[misc]
         return
     _ensure_dir(settings.sqlite_path)
-    conn = sqlite3.connect(settings.sqlite_path, timeout=10)
+    conn = sqlite3.connect(settings.sqlite_path, timeout=10,
+                           isolation_level=None if immediate else "")
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=5000")
+    if immediate:
+        conn.execute("BEGIN IMMEDIATE")
     try:
         yield conn
         conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 

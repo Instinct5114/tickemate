@@ -193,6 +193,11 @@ tr:last-child td{border-bottom:0}tbody tr:hover{background:#fafbfe}
 .msgitem{padding:9px 12px;font-size:12.5px;line-height:1.55;white-space:pre-wrap;border-bottom:1px solid var(--line)}
 .msgitem:last-child{border-bottom:none}
 .msgmeta{display:flex;justify-content:space-between;gap:10px;font-size:10.5px;color:var(--brand);font-weight:700;margin-bottom:3px}
+.msgitem.fresh{background:#eff6ff}
+.msgstate{align-self:flex-end;font-size:10.5px;color:#94a3b8;margin:2px 0 8px;padding-right:4px}
+.msgstate.ok{color:var(--ok)}
+.msgstate.err{color:var(--danger)}
+.msgstate button{border:none;background:none;color:var(--brand);font-size:10.5px;cursor:pointer;text-decoration:underline;padding:0 3px}
 .kbhit{border:1px solid var(--line);border-radius:8px;padding:9px 11px;margin-bottom:7px;font-size:12px;background:#fafbfd}
 .kbhit .src{font-size:10.5px;font-weight:700;color:var(--brand);margin-bottom:3px;display:flex;justify-content:space-between;gap:8px}
 .kbtext.clamp{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
@@ -995,7 +1000,7 @@ function renderWorkbench(d){
 }
 
 /* ---------------- 用户门户 ---------------- */
-let convHistory=[], currentThread='', sendChain=Promise.resolve();
+let convHistory=[], currentThread='', sendSeq=0, outbox=[];
 let activeHuman=null, humanPollTimer=null, humanNoticeEl=null, lastShownReply='', lastNoticeStatus='';
 function stopHumanPoll(){
   if(humanPollTimer){ clearInterval(humanPollTimer); humanPollTimer=null; }
@@ -1072,7 +1077,7 @@ async function pollHumanReply(){
 function startHumanPoll(){
   stopHumanPoll();
   pollHumanReply();
-  humanPollTimer=setInterval(pollHumanReply, 6000);
+  humanPollTimer=setInterval(pollHumanReply, 3000);
 }
 async function onUserChange(){
   const cid=$('login-user').value;
@@ -1088,7 +1093,7 @@ async function onUserChange(){
 function resetConversation(){
   stopHumanPoll();
   activeHuman=null; humanNoticeEl=null; lastShownReply=''; lastNoticeStatus='';
-  convHistory=[]; currentThread='U-'+$('login-user').value+'-'+String(Date.now()).slice(-6);
+  outbox=[]; convHistory=[]; currentThread='U-'+$('login-user').value+'-'+String(Date.now()).slice(-6);
   $('chat-identity').style.display='none'; $('chat-identity').textContent='';
   $('chat-body').innerHTML='<div class="bubble bot">您好，我是智能客服小 T，请问有什么可以帮您？</div>';
 }
@@ -1100,38 +1105,62 @@ function bubble(cls,text,label){ const b=document.createElement('div'); b.classN
   if(label){ const who=document.createElement('div'); who.className='bubble-who'; who.textContent=(label||'人工客服').trim();
     b.insertBefore(who, b.firstChild); }
   $('chat-body').appendChild(b); $('chat-body').scrollTop=1e6; return b; }
-function typingBubble(){ const b=document.createElement('div'); b.className='bubble bot typing';
-  b.innerHTML='<span class="dot"></span><span class="dot"></span><span class="dot"></span>';
-  $('chat-body').appendChild(b); $('chat-body').scrollTop=1e6; return b; }
-// 连发多条时串行处理：任一时刻只保留一个请求与一个输入中气泡，避免乱序与状态竞态
-function sendUser(){
-  const text=$('chat-msg').value.trim(); if(!text) return;
-  $('chat-msg').value='';
-  sendChain=sendChain.then(()=>sendUserOnce(text)).catch(()=>{});
+function msgStateEl(text, cls, afterEl){
+  const s=document.createElement('div'); s.className='msgstate'+(cls?' '+cls:''); s.textContent=text;
+  afterEl.after(s); $('chat-body').scrollTop=1e6; return s;
 }
-async function sendUserOnce(text){
-  const tid=currentThread;
-  $('chat-send').disabled=true;
-  bubble('me',text);
-  const t=typingBubble();
+// 并发连发：每条消息立即上屏并独立发起请求，输入框不锁、不排队；
+// 接管期补充即时回执，AI 回复按发送顺序渲染，避免并发返回乱序。
+function sendUser(){
+  const text=$('chat-msg').value.trim();
+  if(!text){ toast('请输入要发送的内容','err'); return; }
+  $('chat-msg').value='';
+  const item={seq:++sendSeq, tid:currentThread, text, done:false, result:null, error:null};
+  const b=bubble('me',text);
+  item.state=msgStateEl('同步中…','',b);
+  outbox.push(item);
+  dispatchOne(item);
+}
+async function dispatchOne(item){
   try{
-    const d=await post('/tickets/process',{ticket_id:tid,thread_id:tid,content:text,
+    item.result=await post('/tickets/process',{ticket_id:item.tid,thread_id:item.tid,content:item.text,
       customer_id:$('login-user').value,order_id:$('login-order').value||null,history:convHistory});
-    t.remove();
-    if(tid!==currentThread) return;
-    updateIdentity(d);
-    if(Array.isArray(d.conversation)&&d.conversation.length)
-      convHistory=d.conversation.map(x=>({role:x.role,content:x.content,speaker:x.speaker||'ai'}));
-    // 人工接管中：AI 不插话，只把客户补充同步给坐席；只在首次进入接管时更新提示
-    if(d.session_mode==='human_takeover'){
-      if(lastNoticeStatus!=='takeover')
-        setHumanNotice('当前由人工客服为您服务，您的补充已同步给坐席','takeover');
+  }catch(e){ item.error=e.message||'请求失败'; }
+  item.done=true;
+  if(item.result&&item.result.session_mode==='human_takeover'){
+    const idx=outbox.indexOf(item); if(idx>=0) outbox.splice(idx,1);
+    if(item.tid===currentThread){
+      const d=item.result;
+      item.state.className='msgstate ok'; item.state.textContent='已同步给坐席';
+      if(lastNoticeStatus!=='takeover') setHumanNotice('当前由人工客服为您服务，您的补充已同步给坐席','takeover');
       activeHuman={id:d.human_queue_id||0,status:'pending'};
       startHumanPoll();
-      return;
     }
-    // 已结单后重新咨询：清掉陈旧的"等待坐席接单"提示
+    return;
+  }
+  flushOutbox();
+}
+function flushOutbox(){
+  while(outbox.length&&outbox[0].done){
+    const item=outbox.shift();
+    if(item.tid!==currentThread) continue;
+    if(item.error){
+      item.state.className='msgstate err';
+      item.state.textContent='发送失败：'+plain(item.error);
+      const btn=document.createElement('button'); btn.textContent='重试';
+      btn.onclick=()=>{ item.state.remove();
+        const again={seq:++sendSeq,tid:currentThread,text:item.text,done:false,result:null,error:null};
+        const b=bubble('me',item.text); again.state=msgStateEl('同步中…','',b);
+        outbox.push(again); dispatchOne(again); };
+      item.state.appendChild(btn);
+      continue;
+    }
+    const d=item.result;
+    updateIdentity(d);
     if(lastNoticeStatus==='resolved'||lastNoticeStatus==='rerun_resolved') setHumanNotice('');
+    if(Array.isArray(d.conversation)&&d.conversation.length>=convHistory.length)
+      convHistory=d.conversation.map(x=>({role:x.role,content:x.content,speaker:x.speaker||'ai'}));
+    item.state.className='msgstate ok'; item.state.textContent='已回复';
     bubble('bot',d.customer_reply||d.draft_reply||'已收到您的问题，正在核实。');
     if(d.need_human){
       const sla=(d.handoff&&d.handoff.sla)?String(d.handoff.sla).replace('响应','').trim():'';
@@ -1139,13 +1168,12 @@ async function sendUserOnce(text){
       activeHuman={id:d.human_queue_id||0,status:'pending'};
       startHumanPoll();
     }
-  }catch(e){ t.remove(); if(tid===currentThread) bubble('bot','请求失败：'+e.message); }
-  finally{ if(tid===currentThread) $('chat-send').disabled=false; }
+  }
 }
 $('chat-send').onclick=sendUser;
 
 /* ---------------- 人工队列 ---------------- */
-let selectedQueue=null, humanItems=[], humanPage=1;
+let selectedQueue=null, humanItems=[], humanPage=1, panelPollTimer=null, lastPanelCount=0;
 const HUMAN_PAGE_SIZE=8;
 async function loadHuman(){
   try{
@@ -1167,7 +1195,12 @@ async function loadHuman(){
     renderHumanTable();
     if(selectedQueue){
       const fresh=humanItems.find(i=>i.id===selectedQueue.id);
-      if(fresh){ selectedQueue=fresh; renderQueuePanel(fresh); }
+      if(fresh){
+        // 列表接口不带 supplements，合并时保留已加载的消息时间线，避免刷新抹掉补充记录
+        selectedQueue={...selectedQueue, ...fresh,
+          supplements:Array.isArray(fresh.supplements)?fresh.supplements:selectedQueue.supplements};
+        renderQueuePanel(selectedQueue);
+      }
     }
   }catch(e){ toast(e.message,'err'); }
 }
@@ -1195,12 +1228,40 @@ function gotoHumanPage(n){
   if(n<1||n>pages) return;
   humanPage=n; renderHumanTable();
 }
+function stopPanelPoll(){
+  if(panelPollTimer){ clearInterval(panelPollTimer); panelPollTimer=null; }
+}
+async function refreshSelectedQueue(){
+  if(!selectedQueue) return;
+  const id=selectedQueue.id;
+  try{
+    const fresh=await api('/human/queue/'+id);
+    if(!fresh||!selectedQueue||selectedQueue.id!==id) return;
+    const oldCount=(selectedQueue.supplements||[]).length;
+    const newCount=(fresh.supplements||[]).length;
+    const changed=newCount!==oldCount||fresh.status!==selectedQueue.status
+      ||fresh.resolution!==selectedQueue.resolution||fresh.assignee!==selectedQueue.assignee;
+    selectedQueue=fresh;
+    if(changed){
+      if(newCount>oldCount) toast('收到客户新补充 '+newCount+' 条，已更新消息记录','ok');
+      renderQueuePanel(fresh);
+      lastPanelCount=newCount;
+      if(currentView==='human') loadHuman();
+    }
+  }catch(e){ /* 轮询失败不打断坐席操作 */ }
+}
+function startPanelPoll(){
+  stopPanelPoll();
+  panelPollTimer=setInterval(refreshSelectedQueue, 2500);
+}
 function openQueueDrawer(){
   $('queue-drawer').classList.add('show');
   $('queue-mask').classList.add('show');
   $('queue-drawer').setAttribute('aria-hidden','false');
+  startPanelPoll();
 }
 function closeQueueDrawer(){
+  stopPanelPoll();
   $('queue-drawer').classList.remove('show');
   $('queue-mask').classList.remove('show');
   $('queue-drawer').setAttribute('aria-hidden','true');
@@ -1212,11 +1273,16 @@ $('human-status').onchange=()=>{ humanPage=1; loadHuman(); };
 async function selectQueue(id){
   try{
     selectedQueue=await api('/human/queue/'+id);
+    lastPanelCount=(selectedQueue.supplements||[]).length;
     renderQueuePanel(selectedQueue);
     openQueueDrawer();
   }catch(e){ toast(e.message,'err'); }
 }
 function renderQueuePanel(it){
+  // 面板被新补充刷新时，保留坐席正在填写的内容
+  const prev={assignee:$('q-assignee')&&$('q-assignee').value,
+              resolution:$('q-resolution')&&$('q-resolution').value,
+              returnReason:$('q-return-reason')&&$('q-return-reason').value};
   const stLabel=HUMAN_STATUS[it.status]||it.status;
   const closed=(it.status==='resolved'||it.status==='rerun_resolved');
   $('human-sel').textContent='工单 #'+it.id+' · '+stLabel;
@@ -1229,8 +1295,8 @@ function renderQueuePanel(it){
   const sups=Array.isArray(it.supplements)?it.supplements:[];
   const msgs=[{label:'客户首次诉求',content:plain(it.query||it.content||'—'),created_at:it.created_at||''}]
     .concat(sups.map(s=>({label:'客户补充 #'+s.seq,content:plain(s.content),created_at:s.created_at||''})));
-  const msgHtml=`<div class="msglist">${msgs.map(m=>
-    `<div class="msgitem"><div class="msgmeta"><span>${esc(m.label)}</span><span>${esc(String(m.created_at).replace('T',' ').slice(0,19))}</span></div><div>${esc(m.content)}</div></div>`
+  const msgHtml=`<div class="msglist">${msgs.map((m,idx)=>
+    `<div class="msgitem${idx===msgs.length-1&&msgs.length>1?' fresh':''}"><div class="msgmeta"><span>${esc(m.label)}</span><span>${esc(String(m.created_at).replace('T',' ').slice(0,19))}</span></div><div>${esc(m.content)}</div></div>`
   ).join('')}</div>`;
   $('human-panel').innerHTML=`
     <div class="kv" style="margin-bottom:12px">${kvRows({
@@ -1249,6 +1315,9 @@ function renderQueuePanel(it){
       <button class="iconbtn danger sm" onclick="queueAction('return')" ${canReturn?'':'disabled'} title="${canReturn?'':'仅待接单或处置中的工单可以退回重跑'}">退回重跑</button>
     </div>
     <div class="hint" style="margin-top:8px">${hint}</div>`;
+  if(prev.assignee!=null) $('q-assignee').value=prev.assignee;
+  if(prev.resolution!=null) $('q-resolution').value=prev.resolution;
+  if(prev.returnReason!=null) $('q-return-reason').value=prev.returnReason;
 }
 async function queueAction(act){
   if(!selectedQueue) return;
@@ -1715,11 +1784,20 @@ async function loadMetrics(){
 
 /* ---------------- 登录与角色 ---------------- */
 const ROLE_LABEL={admin:'管理员',operator:'坐席',viewer:'只读'};
+let humanListTimer=null;
+function startHumanListPoll(){
+  if(humanListTimer) return;
+  humanListTimer=setInterval(()=>{
+    if(document.hidden||currentView!=='human'||selectedQueue) return;
+    loadHuman();
+  },5000);
+}
 async function enterConsole(me){
   $('login-overlay').classList.add('hide');
   $('user-badge').textContent=(me.username||'用户')+' · '+(ROLE_LABEL[me.role]||me.role||'');
   await checkHealth();
   LOADERS[currentView]().catch(e=>toast(e.message,'err'));
+  startHumanListPoll();
 }
 $('btn-login').onclick=async()=>{
   const err=$('login-err'); err.classList.remove('show');

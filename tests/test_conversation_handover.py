@@ -174,3 +174,44 @@ def test_build_header_is_ascii_and_public_endpoint():
     b = client.get("/build")
     assert b.status_code == 200
     assert b.json()["build"] == r.headers["X-Tickemate-Build"]
+
+
+def test_concurrent_takeover_supplements_all_persisted():
+    """人工接管期间并发连发多条，全部补充按序落库，不丢消息、不产生 500。"""
+    from concurrent.futures import ThreadPoolExecutor
+
+    tid = _tid("PAR")
+    run_ticket(tid, "我要投诉，必须赔我 500 元", customer_id="C002", order_id="A1002")
+    msgs = [f"补充 {i}：请尽快核实" for i in range(1, 9)]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(
+            lambda m: run_ticket(tid, m, customer_id="C002", order_id="A1002"), msgs
+        ))
+    assert all(r.session_mode == "human_takeover" for r in results)
+    from src.human_loop import active_by_thread
+    item = active_by_thread(tid)
+    assert item is not None
+    got = [s["content"] for s in item["supplements"]]
+    assert len(got) == 8 and set(got) == set(msgs)
+
+
+def test_concurrent_first_contact_creates_single_queue():
+    """首轮并发连发多条转人工请求，只建一张待办工单，不把队列塞满。"""
+    from concurrent.futures import ThreadPoolExecutor
+
+    tid = _tid("PARQ")
+    msgs = ["我要投诉，必须赔我 500 元", "我要投诉，还要曝光你们", "赔付的事必须给个说法"]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        results = list(pool.map(
+            lambda m: run_ticket(tid, m, customer_id="C002", order_id="A1002"), msgs
+        ))
+    assert all(r.need_human for r in results)
+    from src.human_loop import active_by_thread
+    item = active_by_thread(tid)
+    assert item is not None
+    from src.db import get_conn
+    with get_conn() as conn:
+        n = conn.execute(
+            "SELECT COUNT(*) AS n FROM human_queue WHERE ticket_id=?", (tid,)
+        ).fetchone()["n"]
+    assert n == 1
