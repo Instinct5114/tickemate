@@ -55,21 +55,37 @@ def _free_port() -> int:
 
 
 def _tmp_root() -> Path:
-    """Windows 临时目录含中文用户名时，优先选纯 ASCII 的 SystemRoot/Temp。"""
+    """Windows 临时目录含中文用户名时，优先选纯 ASCII 且可写的目录。
+
+    OpenSSL 在 Windows 上按 ANSI 路径打开证书，非 ASCII 路径会导致 CA 校验
+    与证书加载失败；`C:\\Users\\Public` 可写且为纯 ASCII，优先级最高。
+    """
     override = os.getenv("VERIFY_GATEWAY_CERT_DIR")
     if override:
-        return Path(override)
+        path = Path(override)
+        path.mkdir(parents=True, exist_ok=True)
+        return path
     base = Path(tempfile.gettempdir())
-    if os.name == "nt" and not base.as_posix().isascii():
-        cand = Path(os.environ.get("SystemRoot", "C:/Windows")) / "Temp"
+    if os.name != "nt" or base.as_posix().isascii():
+        return base
+    candidates = [
+        Path(os.environ.get("PUBLIC", "C:/Users/Public")),
+        Path(os.environ.get("SystemRoot", "C:/Windows")) / "Temp",
+        Path(os.environ.get("ProgramData", "C:/ProgramData")),
+    ]
+    for cand in candidates:
         try:
+            if not cand.as_posix().isascii():
+                continue
             cand.mkdir(parents=True, exist_ok=True)
             probe = cand / f"tickemate_gw_probe_{os.getpid()}"
             probe.write_text("ok", encoding="ascii")
             probe.unlink()
             return cand
         except OSError:
-            pass
+            continue
+    print(f"[warn] 未找到纯 ASCII 临时目录，仍在 {base} 运行；"
+          "若 SSL 握手失败请设 VERIFY_GATEWAY_CERT_DIR 指向纯 ASCII 目录", flush=True)
     return base
 
 
@@ -240,8 +256,8 @@ def main() -> int:
                          headers={"Origin": "https://evil.example"},
                          verify=ca, cert=client, timeout=10)
         assert r_cross.status_code == 403, (r_cross.status_code, r_cross.text[:300])
-        fb_before = requests.get(api_base + "/health", headers=ha,
-                                 timeout=10).json()["fallbacks"]
+        fb_before = HTTP.get(api_base + "/health", headers=ha,
+                             timeout=10).json()["fallbacks"]
         base_cross = sum(v for k, v in fb_before.items() if "跨站" in str(k))
         r_out = s.post(gw_base + "/session/logout",
                        headers={"Origin": gw_base},
@@ -249,8 +265,8 @@ def main() -> int:
         assert r_out.status_code == 200, (r_out.status_code, r_out.text[:300])
         assert s.get(gw_base + "/session/me", verify=ca, cert=client,
                      timeout=10).status_code == 401
-        fb_after = requests.get(api_base + "/health", headers=ha,
-                                timeout=10).json()["fallbacks"]
+        fb_after = HTTP.get(api_base + "/health", headers=ha,
+                            timeout=10).json()["fallbacks"]
         assert sum(v for k, v in fb_after.items() if "跨站" in str(k)) == base_cross, fb_after
         print("    同源 Origin 退出 200；跨站 Origin 403；同源退出未增加「跨站会话请求被拒绝」")
 

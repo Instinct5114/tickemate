@@ -81,7 +81,7 @@ python3.11 scripts/verify_interview_demo.py
   - **讲解点**：吊销不再存进程内 `set`，而是 Redis ZSET + Hash（Lua 原子登记/踢人），跨实例与滚动发布一致；`SESSION_STATE_BACKEND=redis` 连不上时启动硬失败，绝不假装共享；`auto` 降级会在 `/health.session_state.degraded_reason` 如实披露。
   - **一键验收**：`python3.11 scripts/verify_session_state.py`（需真实 Redis，自动起两个共享同一 Redis 的实例，覆盖并发上限踢最早、跨实例吊销/踢人、在线列表一致、RBAC、审计与 strict 启动失败）。
 - **网关 / BFF + mTLS（生产第 4 步，1 分钟）**：进入「安全合规」→「网关与 mTLS」卡片，可看到信任网关开关、mTLS 强制状态、客户端证书指纹与 BFF 聚合说明。
-  - **一键验收**：`python scripts/verify_gateway.py`（自动签发临时 CA/服务端/客户端证书，起真实 uvicorn + TLS 网关，覆盖无证书握手失败、带证书登录与 BFF、安全响应头、防直连伪造、证书指纹审计、optional 灰度与不安全配置拒绝启动）。
+  - **一键验收**：`python scripts/verify_gateway.py`（自动签发临时 CA/服务端/客户端证书，起真实 uvicorn + TLS 网关，覆盖无证书握手失败、带证书登录与 BFF、安全响应头、防直连伪造、证书指纹审计、optional 灰度与不安全配置拒绝启动）。Windows 本机若遇超时/SSL 失败：`set "VERIFY_GATEWAY_VERBOSE=1"` 看日志、`set "VERIFY_GATEWAY_WAIT=180"`、`set "VERIFY_GATEWAY_CERT_DIR=C:\tm_gw"`（纯 ASCII 目录），或改用容器：`docker compose run --rm api python scripts/verify_gateway.py`。
   - **本地页面实测（Windows cmd）**：
     1. 生成证书：`python scripts/gen_mtls_certs.py`，产物在 `deploy/gateway/certs/`：`ca.crt`（自签根 CA）、`server.crt/key`（网关服务端证书，SAN 含 `127.0.0.1`）、`client.p12`（浏览器客户端证书，密码 `changeit`）。
     2. **导入两个证书（缺一不可，导入后重启 Chrome）**：
@@ -96,6 +96,7 @@ python3.11 scripts/verify_interview_demo.py
   - **讲解点**：网关负责 TLS 终止、mTLS、HSTS/CSP 等统一安全头；网关清除客户端伪造的 `X-Client-Cert-*` 后重新注入，后端只在 `GATEWAY_TRUSTED=1` 且 `X-Gateway-Token` 常量时间比对通过时信任，直连后端伪造证书头返回 401（无令牌）/ 403（有令牌无证书）；证书 DN 只以 SHA-256 前 12 位入审计，不落明文。BFF `/bff/bootstrap` 一次往返返回身份/网关/会话状态/限流，减少前端扇出。生产用 `GATEWAY_TOKEN=... docker compose -f docker-compose.gateway.yml up -d --build`，其中 `api` 仅 `expose: 8000` 不映射宿主机端口，杜绝绕过 mTLS。
 - **密钥托管 / KMS（生产第 5 步，1 分钟）**：进入「安全合规」→「密钥托管」卡片，默认显示「环境变量（默认）」；切到 `SECRET_BACKEND=http` 后显示外部 KMS 地址（脱敏）、托管字段、缓存 TTL/版本与状态，并可点「立即刷新密钥」。
   - **一键验收**：`python scripts/verify_secret_provider.py`（自动起本地可控 KMS mock + uvicorn + mTLS 网关，覆盖三类密钥托管、KMS 侧轮换平滑验签、TTL 自动刷新、fail 502 / stale 沿用缓存、RBAC、prod 硬校验与全链路零明文泄露）。
+  - **Windows 本机注意**：脚本会自动把证书临时目录切到纯 ASCII 路径（优先 `C:\Users\Public`，避开中文用户名下 OpenSSL 读不了 CA 导致的 SSL 握手失败），默认等待 90 秒并在失败时打印子进程日志；若仍超时/SSL 失败，可用 `set "VERIFY_KMS_VERBOSE=1"` 实时看日志、`set "VERIFY_KMS_WAIT=180"` 放宽等待、`set "VERIFY_KMS_CERT_DIR=C:\tm_kms"` 指定纯 ASCII 临时目录。也可直接用容器验收（镜像已含依赖与脚本）：`docker compose run --rm api python scripts/verify_secret_provider.py`。
   - **讲解点**：`SESSION_SECRET / GATEWAY_TOKEN / API_KEYS / AUTH_USERS` 可由 Vault KV v2 / KV v1 / 扁平 JSON 提供，只缓存在内存、不落盘、不进日志与健康披露；KMS 侧轮换后点击刷新或等 TTL 自动生效，密钥环按缓存版本号重载并用 `kid` 平滑验签旧会话；`SECRET_KMS_ON_ERROR=fail` 刷新失败即拒绝服务（fail-closed），`stale` 则沿用最近缓存并如实披露；生产要求 HTTPS + `SECRET_KMS_TOKEN`，缺配置拒绝启动。
 - **Windows cmd 启动注意**：`set` 语句不要用 `set VAR=value &&` 形式（会把尾随空格带进变量值，导致 `PYTHONUTF8` 报 invalid）；一律写成 `set "VAR=value" && ...`，生产硬校验用 `set "SESSION_SECRET="` 真正置空。
 

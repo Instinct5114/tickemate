@@ -10,7 +10,10 @@
   [6] RBAC 与生产硬校验（prod 缺 token / 非 HTTPS 拒绝启动）
   [7] 全链路零密钥明文泄露（响应、审计、子进程日志）
 
-Windows 兼容：子进程显式 UTF-8、关闭系统代理干扰、失败自动 dump 子进程日志。
+Windows 兼容：子进程显式 UTF-8、关闭系统代理干扰、失败自动 dump 子进程日志；
+证书临时目录优先选纯 ASCII 路径（Windows 中文用户名下 OpenSSL 读不了非 ASCII
+CA 路径会一直 SSL 握手失败）；可用 VERIFY_KMS_WAIT 调大等待秒数、
+VERIFY_KMS_CERT_DIR 指定纯 ASCII 目录、VERIFY_KMS_VERBOSE=1 实时打印子进程日志。
 """
 from __future__ import annotations
 
@@ -37,6 +40,8 @@ GATE_TOKEN = "kms-gateway-token-0123456789abcdef"
 API_KEY = "kms-api-gate-key-0123456789"
 PASSWORD = "Admin@2026!"
 VIEWER_PASSWORD = "Viewer@2026!"
+WAIT_SECONDS = max(10, int(os.getenv("VERIFY_KMS_WAIT", "90")))
+VERBOSE = os.getenv("VERIFY_KMS_VERBOSE", "0") == "1"
 
 
 def _configure_console() -> None:
@@ -46,6 +51,41 @@ def _configure_console() -> None:
                 stream.reconfigure(encoding="utf-8", errors="replace")
             except Exception:  # noqa: BLE001
                 pass
+
+
+def _tmp_root() -> Path:
+    """Windows 临时目录含中文用户名时，优先选纯 ASCII 且可写的目录。
+
+    OpenSSL 在 Windows 上用 ANSI 路径打开文件，`C:\\Users\\李诗娴\\...\\ca.crt`
+    这类路径会让客户端校验 CA 失败（SSLError），网关加载证书同样受影响。
+    """
+    override = os.getenv("VERIFY_KMS_CERT_DIR")
+    if override:
+        path = Path(override)
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+    base = Path(tempfile.gettempdir())
+    if os.name != "nt" or base.as_posix().isascii():
+        return base
+    candidates = [
+        Path(os.environ.get("PUBLIC", "C:/Users/Public")),
+        Path(os.environ.get("SystemRoot", "C:/Windows")) / "Temp",
+        Path(os.environ.get("ProgramData", "C:/ProgramData")),
+    ]
+    for cand in candidates:
+        try:
+            if not cand.as_posix().isascii():
+                continue
+            cand.mkdir(parents=True, exist_ok=True)
+            probe = cand / f"tickemate_kms_probe_{os.getpid()}"
+            probe.write_text("ok", encoding="ascii")
+            probe.unlink()
+            return cand
+        except OSError:
+            continue
+    print(f"[warn] 未找到纯 ASCII 临时目录，仍在 {base} 运行；"
+          "若 SSL 握手失败请设 VERIFY_KMS_CERT_DIR 指向纯 ASCII 目录", flush=True)
+    return base
 
 
 def _free_port() -> int:
@@ -144,6 +184,8 @@ class _Tail:
                         self._lines.append(line.rstrip())
                         if len(self._lines) > 200:
                             self._lines.pop(0)
+                    if VERBOSE:
+                        print(f"[{proc.pid}] {line.rstrip()}", flush=True)
             except Exception:  # noqa: BLE001
                 pass
 
@@ -175,23 +217,31 @@ def _dump(proc: subprocess.Popen) -> None:
 
 def _wait_http(url: str, proc: subprocess.Popen, *, session: requests.Session,
                headers: dict[str, str] | None = None,
-               timeout: float = 60) -> requests.Response:
-    deadline = time.monotonic() + timeout
+               timeout: float | None = None) -> requests.Response:
+    deadline = time.monotonic() + (WAIT_SECONDS if timeout is None else timeout)
     last_err = ""
+    last_exc_type = ""
     while time.monotonic() < deadline:
         if proc.poll() is not None:
             _dump(proc)
-            raise RuntimeError(f"子进程已退出（code={proc.returncode}）")
+            raise RuntimeError(f"子进程已退出（code={proc.returncode}），未就绪：{url}")
         try:
             r = session.get(url, timeout=2, headers=headers)
             if r.ok:
                 return r
             last_err = f"HTTP {r.status_code}"
         except Exception as e:  # noqa: BLE001
-            last_err = type(e).__name__
+            last_err = str(e)[:300]
+            last_exc_type = type(e).__name__
         time.sleep(0.4)
     _dump(proc)
-    raise RuntimeError(f"等待 {url} 超时（{timeout}s），最后错误：{last_err}")
+    hint = ""
+    if last_exc_type in ("SSLError", "ProxyError"):
+        hint = ("；SSL 握手失败请确认 VERIFY_KMS_CERT_DIR 指向纯 ASCII 目录"
+                "（Windows 中文用户名下默认临时路径含非 ASCII 字符）")
+    raise RuntimeError(
+        f"等待 {url} 超时（{WAIT_SECONDS}s），最后错误：{last_exc_type}: {last_err}{hint}"
+    )
 
 
 def _env(tmp: Path, kms_port: int, **over) -> dict[str, str]:
@@ -213,6 +263,7 @@ def _env(tmp: Path, kms_port: int, **over) -> dict[str, str]:
         "SECRET_KMS_KEYS": "SESSION_SECRET,GATEWAY_TOKEN,API_KEYS,AUTH_USERS",
         "SECRET_KMS_TTL": "60", "SECRET_KMS_ON_ERROR": "fail",
         "APP_ENV": "dev", "SESSION_ROTATE_GRACE": "0",
+        "NO_PROXY": "127.0.0.1,localhost,::1",
     })
     e.update(over)
     for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
@@ -224,7 +275,8 @@ def _env(tmp: Path, kms_port: int, **over) -> dict[str, str]:
 def main() -> int:
     _configure_console()
     procs: list[subprocess.Popen] = []
-    tmp = Path(tempfile.mkdtemp(prefix="tickemate_kms_"))
+    tmp = Path(tempfile.mkdtemp(prefix="tickemate_kms_", dir=str(_tmp_root())))
+    print(f"临时目录：{tmp}（VERIFY_KMS_CERT_DIR 可覆盖）", flush=True)
     kms = _KMS()
     api_http = _http()
     kms_port = kms.start()
