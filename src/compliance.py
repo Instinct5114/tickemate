@@ -8,13 +8,12 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any
 
 from . import audit
 from .config import settings
 from .db import get_conn
 from .pii import has_pii
-from .security import allowed_keys, auth_info
+from .security import auth_info
 
 # 业务数据表（按 created_at 清理）；知识库条目是资产，不做自动过期删除
 BUSINESS_TABLES = (

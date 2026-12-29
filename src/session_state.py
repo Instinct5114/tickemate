@@ -418,7 +418,3 @@ def active_sessions(username: str | None = None) -> list[dict[str, Any]]:
 
 def state_info() -> dict[str, Any]:
     return _state.info()
-
-
-def reset_state() -> None:
-    _state.reset()

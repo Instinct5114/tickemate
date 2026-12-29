@@ -16,7 +16,6 @@
 from __future__ import annotations
 
 import re
-import sqlite3
 from datetime import date, datetime
 from contextlib import contextmanager
 from typing import Any, Iterator, Optional
@@ -490,12 +489,3 @@ def _checkpointer_info() -> dict:
         return checkpointer_info()
     except Exception:  # noqa: BLE001 - /health 不该因披露失败而 500
         return {"backend": "unknown", "requested": "", "degraded_reason": ""}
-
-
-# ------------------------------------------------------------------ SQLite 连接（默认）
-
-@contextmanager
-def get_sqlite_conn() -> Iterator[sqlite3.Connection]:
-    from .db import get_conn
-    with get_conn() as conn:
-        yield conn

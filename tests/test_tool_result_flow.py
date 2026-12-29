@@ -6,7 +6,7 @@ kb_hits/order_info，导致"自主调用"只是打印轨迹、对回复零影响
 """
 from unittest.mock import MagicMock, patch
 
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage
 
 from src.nodes import act_node, draft_node
 from src.prompts import DRAFT_PROMPT

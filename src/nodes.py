@@ -26,7 +26,7 @@ def _llm_for(tier: str, stage: str, temperature: float | None = None):
     if model_for(tier, stage) == settings.model:
         return get_llm(temperature=temperature)
     return get_llm_for(tier, stage, temperature=temperature)
-from .db import query_customer, query_order, recent_feedback, save_ticket, ticket_stats
+from .db import query_customer, query_order, recent_feedback, save_ticket
 from .experts import EXPERTS, expert_for
 from .evidence import hard_check
 from .logging_conf import log, trace_event
@@ -38,7 +38,7 @@ from .prompts import (
 )
 from .prompt_registry import system_template
 from .rag import kb_context_for_prompt, search_kb
-from .schema import Category, ClassifyResult, Handoff, KbHit, SelfCheckResult
+from .schema import Category, ClassifyResult, KbHit, SelfCheckResult
 from .tools import ALL_TOOLS, escalate_to_human
 
 # 没有检索价值的泛类目：拿它们去查知识库只会匹配到"其他商品"这类

@@ -1,6 +1,5 @@
 """生产第 3 步：会话状态/吊销落 Redis、强制下线、并发会话限制。"""
 import time
-from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient

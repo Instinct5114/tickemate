@@ -369,7 +369,7 @@ set REDIS_URL=redis://127.0.0.1:6379/0
 python scripts\verify_compliance.py
 ```
 
-> 从旧版 `.env`（`AUTH_ENABLED=0`）迁移：在 `.env` 设 `AUTH_ENABLED=1` 与随机 `API_KEYS`、`CORS_ALLOW_ORIGINS`，再跑 `scripts\dev_sync.bat start` 重建容器读取新环境；演示页 `web/demo.html` 和 Streamlit `ui/app.py` 都已提供 API Key 输入框。如果忘了配 key，服务会明确拒绝启动而不是悄悄放行。
+> 从旧版 `.env`（`AUTH_ENABLED=0`）迁移：在 `.env` 设 `AUTH_ENABLED=1` 与随机 `API_KEYS`、`CORS_ALLOW_ORIGINS`，再跑 `scripts\dev_sync.bat start` 重建容器读取新环境。演示页 `web/demo.html` 用账号密码登录换取 `HttpOnly` 会话（页面不填任何 API Key），Streamlit `ui/app.py` 由服务端读取环境变量代持凭据。如果忘了配 key，服务会明确拒绝启动而不是悄悄放行。
 
 ### 灰度发布与 A/B 实验（第⑧项）
 

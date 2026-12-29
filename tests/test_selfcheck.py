@@ -1,5 +1,5 @@
 """LLM-as-judge 自检测试：LLM 能抓幻觉，异常/离线能降级到规则版。"""
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from src.nodes import selfcheck_node
 from src.schema import SelfCheckResult

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Optional
 
 from .config import settings
 from .db import get_conn, get_decision, save_feedback_with_context

@@ -107,10 +107,6 @@ def load_users() -> dict[str, dict[str, Any]]:
     return _parse_users(",".join(DEMO_USERS))
 
 
-def using_demo_users() -> bool:
-    return not (_auth_users_raw() or "").strip()
-
-
 def authenticate(username: str, password: str) -> dict[str, Any] | None:
     """校验账号密码；遍历全部条目做哈希比对，避免用户名枚举时序差异。"""
     users = load_users()

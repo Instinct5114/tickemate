@@ -14,7 +14,7 @@ import pytest
 
 from src import rag
 from src.config import settings
-from src.embedding import (EmbeddingError, OpenAICompatEmbedder, cache_path,
+from src.embedding import (EmbeddingError, OpenAICompatEmbedder,
                            load_vectors, save_vectors)
 
 
@@ -241,8 +241,6 @@ def test_supplementary_hits_never_outrank_primary(monkeypatch):
     草稿于是张口就讲破损——答非所问，且不会报错，只能靠读输出发现。
     所以补充路径只补空位，不与原话命中竞争排序。
     """
-    from src import rag as rag_mod
-
     primary_chunk = {"text": "包裹在同一转运中心停留超过 48 小时视为停滞。",
                      "source": "物流异常处理.md#快递停滞超过 48 小时"}
     supp_chunk = {"text": "外包装或商品破损的，先请客户提供照片。",
