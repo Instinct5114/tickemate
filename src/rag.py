@@ -501,7 +501,15 @@ def rebuild_index(apply_policy: bool = True) -> dict:
 
 
 def kb_context_for_prompt(hits: list[KbHit]) -> str:
-    """把命中片段拼成 prompt 里可读的上下文。"""
+    """把命中片段拼成 prompt 里可读的上下文。
+
+    标题符号、加粗星号和内部来源编号先在展示副本里清洗成自然语言，
+    避免模型照抄 Markdown 格式；索引原文与证据锚定仍使用 KB 原文。
+    """
     if not hits:
         return "（无命中）"
-    return "\n\n".join(f"[{i+1}] 来源：{h.source}\n{h.text}" for i, h in enumerate(hits))
+    from .textfmt import source_label, to_plain_text
+    return "\n\n".join(
+        f"【知识片段 {i+1}】来源：{source_label(h.source)}\n{to_plain_text(h.text)}"
+        for i, h in enumerate(hits)
+    )

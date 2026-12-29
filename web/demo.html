@@ -578,6 +578,57 @@ tr:last-child td{border-bottom:0}tbody tr:hover{background:#fafbfe}
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const CJK = '\u4e00-\u9fff';
+// 页面只展示自然语言纯文本：去掉知识库/模型输出里可能残留的 Markdown 标记。
+function plain(s){
+  let t=String(s??'').replace(/\r\n?/g,'\n');
+  t=t.replace(/^\s*```[^\n]*$/gm,'')
+     .replace(/<((?:https?|mailto):[^>\s]+)>/gi,'$1')
+     .replace(/<br\s*\/?>/gi,'\n')
+     .replace(/<!--[\s\S]*?-->/g,'')
+     .replace(/[\[【]\s*来源\s*[:：][^\]】]*[\]】]/g,'')
+     .replace(/!\[([^\]]*)\]\([^)]*\)/g,'$1')
+     .replace(/\[([^\]]+)\]\([^)]*\)/g,'$1')
+     .replace(/^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?\s*$/gm,'')
+     .replace(/^[ \t]*\|(.+?)\|[ \t]*$/gm,(m,c)=>c.split('|').map(x=>x.trim()).filter(Boolean).join('、'));
+  t=t.split('\n').map(line=>{
+    const m=line.match(/^\s{0,3}#{1,6}(?=\s|[^\x00-\x7F])\s*/);
+    if(m){ line=line.slice(m[0].length).replace(/\s+#+\s*$/,''); }
+    line=line.replace(/^\s*(?:>\s?)+/,'');
+    if(/^\s*(?:[-*_]\s*){3,}\s*$/.test(line)) return '';
+    return line.replace(/^\s*[-*+]\s+\[[ xX]\]\s+/,'')
+               .replace(/^\s*[-*+]\s+/,'')
+               .replace(/^\s*\d+[.)]\s+/,'');
+  }).join('\n');
+  t=t.replace(/\*\*(?!\s)([^\n*]+?)\*\*/g,'$1')
+     .replace(/__(?!\s)([^\n_]+?)__/g,(m,c)=>new RegExp('['+CJK+'\\s]').test(c)?c:m)
+     .replace(/~~(?!\s)([^\n~]+?)~~/g,'$1')
+     .replace(new RegExp('(?<![0-9A-Za-z*])\\*(?!\\s)([^*\\n]*['+CJK+'][^*\\n]*?)(?<!\\s)\\*(?![0-9A-Za-z*])','g'),'$1')
+     .replace(/`([^`\n]+)`/g,'$1')
+     .replace(/<\/?[A-Za-z][^>]*>/g,'')
+     .replace(/\\([\\`*_{}\[\]()#+\-.!>])/g,'$1')
+     .replace(/\*\*/g,'')
+     .replace(/#{2,}\s*/g,'');
+  return t.replace(/[ \t]+\n/g,'\n').replace(/\n{3,}/g,'\n\n').trim();
+}
+function plainDeep(v){
+  if(typeof v==='string') return plain(v);
+  if(Array.isArray(v)) return v.map(plainDeep);
+  if(v&&typeof v==='object'){
+    const out={}; Object.entries(v).forEach(([k,x])=>{ out[k]=plainDeep(x); }); return out;
+  }
+  return v;
+}
+function sourceLabel(s){
+  const t=String(s??'').trim(); if(!t) return '知识库';
+  const parts=t.split('#');
+  let name=parts[0].replace(/\.(md|markdown|txt|json)$/i,'').trim();
+  const sec=parts.slice(1).join('#').trim();
+  return name&&sec?name+' · '+sec:(name||sec||'知识库');
+}
+const HUMAN_STATUS={pending:'待接单',claimed:'处置中',resolved:'已结单',returned:'已退回'};
+const STATUS_LABEL={published:'已发布',draft:'草稿',archived:'已下架',active:'生效中',builtin:'内置基线',running:'运行中',paused:'已暂停',rolled_back:'已回滚',completed:'已完成',pending:'待接单',claimed:'处置中',resolved:'已结单',returned:'已退回',failed:'失败',passed:'通过',ok:'正常',warning:'警告',broken:'异常'};
+let HUMAN_CODE_LABELS={};
 const fmt = (v, d=2) => v==null || v==='' || Number.isNaN(Number(v)) ? '—' : Number(v).toFixed(d);
 function toast(msg, tone='info'){
   const t=$('toast'); t.textContent=msg; t.className='toast show '+(tone==='err'?'err':tone==='ok'?'ok':'');
@@ -724,7 +775,7 @@ function renderWorkbench(d){
   $('sum-kb').textContent = (d.kb_hits||[]).length+' 条';
   $('wb-badges').innerHTML=[
     d.experiment&&d.experiment.variant?pill('灰度：'+d.experiment.experiment+' / '+d.experiment.variant,'violet'):'',
-    d.prompt_version?pill('Prompt：'+d.prompt_version,'green'):'',
+    d.prompt_version?pill('Prompt：'+(d.prompt_version==='builtin'?'内置基线':d.prompt_version),'green'):'',
     pill('审核 '+(d.review_history||[]).length+' 轮','gray')
   ].filter(Boolean).join('');
   const ctx=[];
@@ -733,26 +784,27 @@ function renderWorkbench(d){
   $('ctx-line').textContent = '带入上下文：'+(ctx.length?ctx.join('　｜　'):'未提供客户号 / 订单号');
   const rounds=d.review_history||[];
   const nodes=[
-    {n:'STEP 1',t:'分诊 Supervisor',s:d.category||'分类',c:'done'},
-    {n:'STEP 2',t:(d.expert_name||'专家')+' 子图',s:'检索 + 工具 + 起草',c:'done'},
-    {n:'STEP 3',t:'审核 Agent',s:rounds.length?('共 '+rounds.length+' 轮'):'无记录',c:d.need_human?'warn':'done'}
+    {n:'第 1 步',t:'分诊 Supervisor',s:d.category||'分类',c:'done'},
+    {n:'第 2 步',t:(d.expert_name||'专家')+' 子图',s:'检索 + 工具 + 起草',c:'done'},
+    {n:'第 3 步',t:'审核 Agent',s:rounds.length?('共 '+rounds.length+' 轮'):'无记录',c:d.need_human?'warn':'done'}
   ];
   $('pipeline').innerHTML=nodes.map((x,i)=>(i?'<div class="parrow">→</div>':'')+
     `<div class="pnode ${x.c}"><div class="pn">${esc(x.n)}</div><div class="pt">${esc(x.t)}</div><div class="ps">${esc(x.s)}</div></div>`).join('');
+  const methodLabel=m=>m==='llm'?'模型审核':(m==='rule'?'规则审核':'审核');
   $('reviewbox').innerHTML=rounds.length?rounds.map(r=>
-    `<div class="review ${r.passed?'ok':'bad'}">第 ${r.round} 轮 · ${r.passed?'通过':'打回重写'} · 判据=${esc(r.method||'rule')}${(r.issues&&r.issues.length)?' · 问题：'+esc(r.issues.join('；')):''}</div>`).join('')
+    `<div class="review ${r.passed?'ok':'bad'}">第 ${r.round} 轮 · ${r.passed?'通过':'打回重写'} · 判据：${esc(methodLabel(r.method))}${(r.issues&&r.issues.length)?' · 问题：'+esc(plain(r.issues.join('；'))):''}</div>`).join('')
     :'<div class="hint">无审核记录</div>';
-  $('draft').textContent=d.draft_reply||'（无草稿）';
+  $('draft').textContent=plain(d.draft_reply)||'（无草稿）';
   if(d.need_human&&d.handoff){
     $('handoff-sec').style.display='block';
     const h=d.handoff;
-    $('handoff').textContent = typeof h==='string' ? h : Object.entries({
+    $('handoff').textContent = typeof h==='string' ? plain(h) : Object.entries({
       '工单号':h.ticket_id,'分类':h.category,'转人工原因':h.reason,'置信度':h.confidence,
       '开场话术':h.suggested_opening,'建议动作':h.suggested_action
-    }).filter(([,v])=>v).map(([k,v])=>k+'：'+v).join('\n');
+    }).filter(([,v])=>v).map(([k,v])=>k+'：'+plain(v)).join('\n');
   } else $('handoff-sec').style.display='none';
   $('kb').innerHTML=(d.kb_hits||[]).map(h=>
-    `<div class="kbhit"><div class="src"><span>${esc(h.source||'')}</span><span>score ${fmt(h.score,3)}</span></div>${esc(h.text||'')}</div>`).join('')
+    `<div class="kbhit"><div class="src"><span>${esc(sourceLabel(h.source))}</span><span>相关度 ${fmt(h.score,3)}</span></div>${esc(plain(h.text||''))}</div>`).join('')
     || '<div class="hint">未命中知识库</div>';
   const o=d.order_info;
   $('order').innerHTML=o?kvRows({'订单号':o.order_id,'客户号':o.customer_id,'状态':o.status,
@@ -761,7 +813,7 @@ function renderWorkbench(d){
   const c=d.customer_info;
   $('cust').innerHTML=c?kvRows({'客户号':c.customer_id,'等级':c.level,'历史工单':c.ticket_count+' 条','VIP':c.vip?'是（优先）':'否'})
     :'<div class="k">说明</div><div class="v" style="color:var(--muted)">未提供客户号</div>';
-  $('trace').innerHTML=(d.trace||[]).map(t=>'<li>'+esc(t)+'</li>').join('');
+  $('trace').innerHTML=(d.trace||[]).map(t=>'<li>'+esc(plain(t))+'</li>').join('');
   $('wb-decision-id').textContent=d.decision_id?('快照 ID：'+d.decision_id):'';
   $('decision-view').style.display='none';
   $('btn-decision').onclick=async()=>{
@@ -790,7 +842,7 @@ function resetConversation(){
 $('login-user').onchange=()=>{ onUserChange(); resetConversation(); };
 $('btn-newchat').onclick=resetConversation;
 onUserChange(); resetConversation();
-function bubble(cls,text){ const b=document.createElement('div'); b.className='bubble '+cls; b.textContent=text;
+function bubble(cls,text){ const b=document.createElement('div'); b.className='bubble '+cls; b.textContent=(cls==='bot'?plain(text):text);
   $('chat-body').appendChild(b); $('chat-body').scrollTop=1e6; return b; }
 function typingBubble(){ const b=document.createElement('div'); b.className='bubble bot typing';
   b.innerHTML='<span class="dot"></span><span class="dot"></span><span class="dot"></span>';
@@ -817,6 +869,7 @@ async function sendUser(){
   }catch(e){ t.remove(); bubble('bot','请求失败：'+e.message); }
   finally{ $('chat-send').disabled=false; }
 }
+$('chat-send').onclick=sendUser;
 
 /* ---------------- 人工队列 ---------------- */
 let selectedQueue=null;
@@ -832,13 +885,15 @@ async function loadHuman(){
       +statCard('超时',s.overdue??'—','突破分级 SLA','danger')
       +statCard('处置中',bs.claimed??'—','坐席已认领','')
       +statCard('已结单',bs.resolved??'—','反馈回流 '+fmt(s.feedback_linked,0),'ok');
+    HUMAN_CODE_LABELS={};
+    Object.entries(codes.codes||{}).forEach(([k,v])=>{ HUMAN_CODE_LABELS[k]=(v&&v.label)||k; });
     renderTable('human-rows',(q.items||[]).map(i=>`<tr>
-      <td class="mono">#${i.id}</td><td>${esc(i.reason_code||i.reason||'—')}</td><td>${esc(i.category||'—')}</td>
-      <td>${pill(i.status,toneByStatus(i.status))}${i.overdue?' '+pill('超时','red'):''}</td>
-      <td>${i.wait_minutes!=null?fmt(i.wait_minutes,0)+' min':'—'}</td>
+      <td class="mono">#${i.id}</td><td>${esc(plain(HUMAN_CODE_LABELS[i.reason_code]||i.reason||i.reason_code||'—'))}</td><td>${esc(i.category||'—')}</td>
+      <td>${pill(HUMAN_STATUS[i.status]||i.status,toneByStatus(i.status))}${i.overdue?' '+pill('超时','red'):''}</td>
+      <td>${i.wait_minutes!=null?fmt(i.wait_minutes,0)+' 分钟':'—'}</td>
       <td><button class="iconbtn sm" onclick="selectQueue(${i.id})">处置</button></td></tr>`),'人工队列为空');
     $('human-codes').innerHTML=Object.entries(codes.codes||{}).map(([k,v])=>
-      `<div class="kbhit"><div class="src"><span>${esc(k)}</span><span>SLA ${v.sla_minutes} min</span></div>${esc(v.label)}</div>`).join('');
+      `<div class="kbhit"><div class="src"><span>${esc(v.label||k)}</span><span>SLA ${v.sla_minutes} 分钟</span></div></div>`).join('');
     if(selectedQueue && (q.items||[]).some(i=>i.id===selectedQueue.id)) renderQueuePanel(selectedQueue);
   }catch(e){ toast(e.message,'err'); }
 }
@@ -847,11 +902,12 @@ async function selectQueue(id){
   catch(e){ toast(e.message,'err'); }
 }
 function renderQueuePanel(it){
-  $('human-sel').textContent='工单 #'+it.id+' · '+it.status;
+  const stLabel=HUMAN_STATUS[it.status]||it.status;
+  $('human-sel').textContent='工单 #'+it.id+' · '+stLabel;
   $('human-panel').innerHTML=`
     <div class="kv" style="margin-bottom:12px">${kvRows({
-      '原因码':it.reason_code||it.reason,'分类':it.category,'置信度':it.confidence,
-      '客户描述':it.content||it.query,'坐席':it.assignee||'未分配','状态':it.status
+      '原因':HUMAN_CODE_LABELS[it.reason_code]||it.reason||it.reason_code,'分类':it.category,'置信度':it.confidence,
+      '客户描述':plain(it.content||it.query),'坐席':it.assignee||'未分配','状态':stLabel
     })}</div>
     <div class="field"><label>坐席名</label><input id="q-assignee" value="agent-01"></div>
     <div class="field"><label>处置结果</label><textarea id="q-resolution" style="min-height:66px" placeholder="人工最终回复内容…"></textarea></div>
@@ -880,22 +936,22 @@ async function loadKb(){
   try{
     const [e,c,p,a]=await Promise.all([api('/kb/entries'),api('/kb/conflicts'),api('/kb/preview'),api('/kb/audit')]);
     const list=e.entries||[];
-    $('kb-kpis').innerHTML=statCard('登记条目',list.length,'含 draft / published / archived','')
+    $('kb-kpis').innerHTML=statCard('登记条目',list.length,'含草稿 / 已发布 / 已下架','')
       +statCard('生效条款',p.available??'—','策略过滤后进入检索','ok')
       +statCard('潜在冲突',c.count??'—','同 topic 多条生效','warn')
       +statCard('变更流水',(a.events||[]).length,'可追溯审核记录','');
     renderTable('kb-rows',list.map(x=>`<tr>
-      <td class="mono" style="max-width:220px;word-break:break-all">${esc(x.source||'')}</td>
-      <td>${pill(x.status,toneByStatus(x.status))}</td><td>v${esc(x.version??'—')}</td><td>${esc(x.priority??0)}</td>
+      <td style="max-width:220px;word-break:break-all">${esc(sourceLabel(x.source))}</td>
+      <td>${pill(STATUS_LABEL[x.status]||x.status,toneByStatus(x.status))}</td><td>v${esc(x.version??'—')}</td><td>${esc(x.priority??0)}</td>
       <td>${x.status==='draft'?`<button class="iconbtn ok sm" onclick="kbOp('publish','${esc(x.source)}')">发布</button>`:''}
           ${x.status==='published'?`<button class="iconbtn sm" onclick="kbOp('archive','${esc(x.source)}')">下架</button>`:''}</td></tr>`),'暂无登记条目');
     const conf=c.conflicts||[];
     $('kb-conflict-count').textContent=conf.length+' 条';
     $('kb-conflicts').innerHTML=conf.length?conf.map(x=>`<div class="kbhit">${esc(typeof x==='string'?x:JSON.stringify(x))}</div>`).join('')
       :'<div class="hint">无同 topic 多条生效冲突</div>';
-    $('kb-preview').innerHTML=`<div class="kv">${kvRows({'生效条款数':p.available,'来源清单':(p.sources||[]).slice(0,6).join('、')+(p.sources&&p.sources.length>6?' …':'')})}</div>`;
+    $('kb-preview').innerHTML=`<div class="kv">${kvRows({'生效条款数':p.available,'来源清单':(p.sources||[]).map(sourceLabel).slice(0,6).join('、')+(p.sources&&p.sources.length>6?' …':'')})}</div>`;
     $('kb-preview-json').querySelector('.jsonbox').textContent=JSON.stringify(p.policy||{},null,2);
-    $('kb-audit').innerHTML=(a.events||[]).slice(0,8).map(x=>`<div class="kbhit"><div class="src"><span>${esc(x.action||x.event||'')}</span><span>${esc(x.created_at||x.ts||'')}</span></div>${esc(x.source||x.detail||JSON.stringify(x))}</div>`).join('')
+    $('kb-audit').innerHTML=(a.events||[]).slice(0,8).map(x=>`<div class="kbhit"><div class="src"><span>${esc(x.action||x.event||'')}</span><span>${esc(x.created_at||x.ts||'')}</span></div>${esc(x.source?sourceLabel(x.source):(x.detail||JSON.stringify(x)))}</div>`).join('')
       ||'<div class="hint">暂无变更流水</div>';
   }catch(e){ toast(e.message,'err'); }
 }
@@ -918,8 +974,8 @@ async function loadEval(){
     $('fb-version').innerHTML='<div class="jsonbox">'+esc(JSON.stringify(ver,null,2))+'</div>';
     $('hard-stats').textContent=`未解决 ${hs.open??'—'} / 总计 ${hs.total??(hc.cases||[]).length}`;
     renderTable('hard-rows',(hc.cases||[]).map(c=>`<tr>
-      <td class="mono">#${c.id}</td><td style="max-width:340px">${esc(c.query||'')}</td>
-      <td>${pill(c.reason||'—','amber')}</td><td>${pill(c.resolved?'已修复':'待修复',c.resolved?'green':'red')}</td>
+      <td class="mono">#${c.id}</td><td style="max-width:340px">${esc(plain(c.query||''))}</td>
+      <td>${pill(plain(c.reason||'—'),'amber')}</td><td>${pill(c.resolved?'已修复':'待修复',c.resolved?'green':'red')}</td>
       <td>${c.resolved?'':`<button class="iconbtn sm" onclick="resolveHard(${c.id})">标记修复</button>`}</td></tr>`),'难例池为空');
   }catch(e){ toast(e.message,'err'); }
 }
@@ -935,7 +991,7 @@ async function loadExperiments(){
     renderTable('exp-rows',(d.experiments||[]).map(x=>{
       const name=typeof x==='string'?x:(x.name||'—'), st=x.status||'draft', tr=x.traffic_pct??0;
       return `<tr><td><button class="iconbtn sm" onclick="showExperiment('${esc(name)}')">${esc(name)}</button></td>
-        <td>${pill(st,toneByStatus(st))}</td><td>${esc(tr)}%</td><td>${esc(x.primary_metric||'—')}</td>
+        <td>${pill(STATUS_LABEL[st]||st,toneByStatus(st))}</td><td>${esc(tr)}%</td><td>${esc(x.primary_metric||'—')}</td>
         <td class="toolbar">
           ${st==='draft'?`<button class="iconbtn ok sm" onclick="expOp('start','${esc(name)}')">启动</button>`:''}
           ${st==='running'?`<button class="iconbtn sm" onclick="expOp('pause','${esc(name)}')">暂停</button><button class="iconbtn danger sm" onclick="expOp('rollback','${esc(name)}')">回滚</button>`:''}
@@ -960,15 +1016,21 @@ async function loadPrompts(){
   try{
     const [d,h,r]=await Promise.all([api('/prompts'),api('/prompts/history'),api('/prompts/report')]);
     renderTable('prompt-rows',(d.versions||[]).map(x=>`<tr>
-      <td class="mono">${esc(x.name||'')} / ${esc(x.version||'')}</td>
-      <td>${pill(x.status||'—',toneByStatus(x.status))}</td>
-      <td>${esc(x.changelog||'—')}</td>
+      <td>${esc(PROMPT_LABELS[x.name]||x.name||'')} <span style="color:var(--muted)">${esc(x.name||'')}</span></td>
+      <td>${pill(STATUS_LABEL[x.status]||x.status||'—',toneByStatus(x.status))}</td>
+      <td>${esc(plain(x.changelog||'—'))}</td>
       <td>${x.status!=='active'?`<button class="iconbtn ok sm" onclick="promptOp('activate','${esc(x.name)}','${esc(x.version)}')">激活</button>`:''}
           ${x.status==='active'?`<button class="iconbtn sm" onclick="promptOp('archive','${esc(x.name)}','${esc(x.version)}')">下线</button>`:''}</td></tr>`),'暂无登记版本（使用内置默认）');
-    $('prompt-resolve').innerHTML='<div class="jsonbox">'+esc(JSON.stringify(d.resolve||{},null,2))+'</div>';
+    const rr=d.resolve||{}, res=rr.resolved||{};
+    $('prompt-resolve').innerHTML=`<div class="kv">${kvRows({
+      '当前生效版本':rr.prompt_version==='builtin'?'内置基线':(rr.prompt_version||'—'),
+      '实验覆盖版本':rr.override_version||'无',
+      '未命中覆盖':(rr.override_miss||[]).join('、')||'无'
+    })}</div><div style="margin-top:8px">${Object.entries(res).map(([key,v])=>
+      `<div class="kbhit"><div class="src"><span>${esc(PROMPT_LABELS[key]||key)}</span><span>${esc(v.version==='builtin'?'内置基线':(v.version||'—'))}</span></div>标识：${esc(v.name||key)} · 来源：${esc(v.source==='builtin'?'代码内置':'注册表')}</div>`).join('')}</div>`;
     $('prompt-history').innerHTML=(h.history||[]).slice(0,10).map(x=>`<div class="kbhit"><div class="src"><span>${esc(x.name||'')} / ${esc(x.version||'')}</span><span>${esc(x.action||'activate')}</span></div>${esc(x.activated_at||x.created_at||'')}</div>`).join('')
       ||'<div class="hint">暂无激活历史</div>';
-    $('prompt-report').innerHTML='<div class="jsonbox">'+esc(JSON.stringify(r,null,2))+'</div>';
+    $('prompt-report').innerHTML='<div class="jsonbox">'+esc(JSON.stringify(plainDeep(r),null,2))+'</div>';
   }catch(e){ toast(e.message,'err'); }
 }
 async function promptOp(op,name,version){
@@ -1153,12 +1215,13 @@ async function loadMetrics(){
     const r=await fetch('/metrics',{credentials:'same-origin'});
     const text=await r.text();
     const lines=text.split('\n').filter(l=>l.startsWith('tickemate_')&&!l.startsWith('#'));
-    $('mon-metrics').textContent='# 指标样本数 '+lines.length+'\n'+lines.slice(0,60).join('\n');
+    $('mon-metrics').textContent='指标样本数：'+lines.length+'\n'+lines.slice(0,60).join('\n');
   }catch(e){ $('mon-metrics').textContent='读取失败：'+e.message; }
 }
 
 /* ---------------- 登录与角色 ---------------- */
 const ROLE_LABEL={admin:'管理员',operator:'坐席',viewer:'只读'};
+const PROMPT_LABELS={classify:'工单分类',draft:'回复草稿',selfcheck:'审核质检'};
 async function enterConsole(me){
   $('login-overlay').classList.add('hide');
   $('user-badge').textContent=(me.username||'用户')+' · '+(ROLE_LABEL[me.role]||me.role||'');

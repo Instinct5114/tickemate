@@ -40,6 +40,7 @@ from .nodes import (
 )
 from .pii import mask_pii
 from .schema import ConversationTurn, Handoff, KbHit, TicketOut
+from .textfmt import to_plain_text
 from .state import TicketState
 
 _MAX_HISTORY = 12  # 只带最近 12 轮，避免 prompt 越滚越长
@@ -333,7 +334,7 @@ def run_ticket(
     }
     result = graph.invoke(init_state, config=config)
 
-    draft = result.get("draft_reply", "")
+    draft = to_plain_text(result.get("draft_reply", ""))
     # 3) 把本轮助手回复写回 conversation 并落 checkpointer，
     #    下一次同 thread_id 调用即便不传 history 也能接续。
     full_convo = list(result.get("conversation") or convo)
@@ -414,23 +415,55 @@ def run_ticket(
     if customer_id:
         from .db import query_customer
         customer_info = query_customer(customer_id)
+    def _plain(value):
+        if isinstance(value, str):
+            return to_plain_text(value)
+        if isinstance(value, list):
+            return [_plain(v) for v in value]
+        return value
+
+    display_hits = [
+        KbHit(
+            text=to_plain_text(h.get("text", "")),
+            # 保留内部来源标识供评测与审计追溯；页面展示由前端 sourceLabel 转自然名称
+            source=h.get("source", ""),
+            score=h.get("score", 0.0),
+        )
+        for h in (result.get("kb_hits") or [])
+    ]
+    raw_handoff = result.get("handoff")
+    clean_handoff = None
+    if raw_handoff:
+        clean_handoff = Handoff(**{
+            k: _plain(v) if k in ("reason", "evidence", "suggested_opening", "sla", "queue")
+            or k == "missing_info" else v
+            for k, v in raw_handoff.items()
+        })
+    clean_history = []
+    for item in (result.get("review_history") or []):
+        row = dict(item)
+        row["issues"] = [
+            to_plain_text(str(i)) for i in (item.get("issues") or []) if str(i).strip()
+        ]
+        clean_history.append(row)
+
     return TicketOut(
         ticket_id=ticket_id,
         category=result.get("category", ""),
         confidence=result.get("confidence", 0.0),
         draft_reply=draft,
         need_human=result.get("need_human", False),
-        handoff=Handoff(**result["handoff"]) if result.get("handoff") else None,
-        kb_hits=[KbHit(**h) for h in result.get("kb_hits", [])],
+        handoff=clean_handoff,
+        kb_hits=display_hits,
         order_info=result.get("order_info"),
         customer_info=customer_info,
-        missing_info=result.get("missing_info", []),
+        missing_info=[to_plain_text(str(m)) for m in (result.get("missing_info") or []) if str(m).strip()],
         assigned_expert=result.get("assigned_expert", ""),
         expert_name=result.get("expert_name", ""),
-        review_history=result.get("review_history", []),
+        review_history=clean_history,
         evidence_report=result.get("evidence_report", {}),
         conversation=[ConversationTurn(**t) for t in full_convo],
-        trace=result.get("trace", []),
+        trace=[to_plain_text(str(t)) for t in (result.get("trace") or [])],
         decision_id=decision_id,
         cost=cost_report,
         experiment=assignment or {},

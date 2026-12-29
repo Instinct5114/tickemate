@@ -14,8 +14,20 @@ import streamlit as st
 
 API_BASE = os.getenv("API_BASE", "http://127.0.0.1:8000")
 
-st.set_page_config(page_title="Tickemate 工单 Agent", page_icon="🎫", layout="wide")
-st.title("🎫 Tickemate · 智能工单处理 Agent")
+
+def _source_label(source: str) -> str:
+    """把 账号问题.md#收不到验证码 这类内部来源标识转成可读名称。"""
+    name, _, section = str(source or "").partition("#")
+    name = name.strip()
+    for suffix in (".md", ".markdown", ".txt", ".json"):
+        if name.lower().endswith(suffix):
+            name = name[: -len(suffix)]
+            break
+    section = section.strip()
+    return f"{name} · {section}" if name and section else (name or section or "知识库")
+
+st.set_page_config(page_title="Tickemate 工单 Agent", layout="wide")
+st.title("Tickemate · 智能工单处理 Agent")
 st.caption("分类 → 检索 → 自主工具调用 → 草稿 → 置信度不足转人工")
 
 with st.sidebar:
@@ -47,7 +59,7 @@ content = st.text_area(
     height=100,
 )
 
-if st.button("🚀 提交处理", type="primary"):
+if st.button("提交处理", type="primary"):
     with st.spinner("Agent 处理中…"):
         try:
             resp = requests.post(
@@ -80,17 +92,17 @@ if st.button("🚀 提交处理", type="primary"):
             if r["issues"]:
                 st.warning(f"第{r['round']}轮问题：" + "；".join(r["issues"]))
 
-    with st.expander("🧭 节点轨迹", expanded=True):
+    with st.expander("节点轨迹", expanded=True):
         for t in out["trace"]:
-            st.markdown(f"- {t}")
+            st.text(t)
 
-    with st.expander("📚 命中的知识库片段"):
+    with st.expander("命中的知识库片段"):
         if out["kb_hits"]:
             for h in out["kb_hits"]:
-                st.markdown(f"**{h['source']}**（相关度 {h['score']}）")
-                st.caption(h["text"][:300])
+                st.text(f"{_source_label(h['source'])}（相关度 {h['score']}）")
+                st.text(h["text"][:300])
         else:
-            st.warning("无命中 —— 这是转人工的主要触发条件之一")
+            st.warning("无命中，这是转人工的主要触发条件之一")
 
     if out["order_info"]:
         with st.expander("📦 订单信息"):
@@ -115,7 +127,7 @@ if out := st.session_state.get("last"):
 
     if out["need_human"] and out["handoff"]:
         st.info(
-            f"**转人工**：{out['handoff']['reason']} ｜ 队列 {out['handoff']['queue']} ｜ "
+            f"转人工：{out['handoff']['reason']} ｜ 队列 {out['handoff']['queue']} ｜ "
             f"SLA {out['handoff']['sla']}\n\n"
             f"建议开场话术：{out['handoff']['suggested_opening']}"
         )

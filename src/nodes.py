@@ -39,6 +39,7 @@ from .prompts import (
 from .prompt_registry import system_template
 from .rag import kb_context_for_prompt, search_kb
 from .schema import Category, ClassifyResult, KbHit, SelfCheckResult
+from .textfmt import to_plain_text
 from .tools import ALL_TOOLS, escalate_to_human
 
 # 没有检索价值的泛类目：拿它们去查知识库只会匹配到"其他商品"这类
@@ -218,7 +219,10 @@ def classify_node(state: dict) -> dict:
                 category=result.category.value, confidence=result.confidence)
     spec = expert_for(result.category.value)
     trace_event(state.get("ticket_id", ""), "triage", expert=spec.key)
-    missing = _merge_required_info(result.missing_info, spec)
+    clean_missing = [
+        to_plain_text(item) for item in result.missing_info if str(item).strip()
+    ]
+    missing = _merge_required_info(clean_missing, spec)
     return {
         "category": result.category.value,
         "confidence": result.confidence,
@@ -439,6 +443,7 @@ def draft_node(state: dict) -> dict:
         if _cacheable(state):
             cached = DRAFT_CACHE.get(category, state["raw_text"], fp)
             if cached:
+                cached = to_plain_text(cached)
                 metric_inc("tickemate_cache_events_total", {"result": "hit"})
                 trace_event(tid, "draft_cache_hit", category=category)
                 who = spec.name if spec else "坐席"
@@ -482,7 +487,9 @@ def draft_node(state: dict) -> dict:
                 review_issues="\n".join(f"- {i}" for i in issues) or "无（首版草稿）",
             )
             resp = llm.invoke(prompt)
-            draft = resp.content.strip()
+            # 模型偶尔仍会带 **、# 或来源标注；这里做确定性净化，
+            # 保证草稿、缓存、人工队列和快照里都是自然语言纯文本。
+            draft = to_plain_text(resp.content)
             usage.append(record_usage("draft", model_for(route["tier"], "draft"), resp))
             if _cacheable(state):
                 DRAFT_CACHE.put(category, state["raw_text"], fp, draft)
@@ -490,6 +497,8 @@ def draft_node(state: dict) -> dict:
             log("warning", "草稿生成失败，降级模板", error=str(e))
             draft = _template_draft(state, hits)
     else:
+        draft = _template_draft(state, hits)
+    if not draft:
         draft = _template_draft(state, hits)
 
     round_no = state.get("review_round", 0)
@@ -516,7 +525,8 @@ def _template_draft(state: dict, hits: list[KbHit]) -> str:
         not hits or hits[0].score < 0.4
     )
     first = "" if unclassifiable else (hits[0].text.split("\n")[-1][:80] if hits else "")
-    base = f"您好，关于您反馈的{category}问题，我们已收到并开始核实。"
+    topic = "其他问题" if category in ("", "其他", "其它") else category
+    base = f"您好，关于您反馈的{topic}，我们已收到并开始核实。"
     if first:
         base += f"根据现行处理规范：{first}。"
     elif unclassifiable:
@@ -598,7 +608,11 @@ def selfcheck_node(state: dict) -> dict:
             # LLM 质检 fail 即判不合格；同时叠加规则硬指标与证据锚定硬校验
             rule_need, rule_issues = _rule_selfcheck(state)
             need_human = (not verdict.passed) or rule_need or (not report.passed)
-            issues = list(dict.fromkeys(verdict.issues + rule_issues + report.issues))
+            issues = [
+                to_plain_text(str(i)) for i in (verdict.issues + rule_issues + report.issues)
+                if str(i).strip()
+            ]
+            issues = list(dict.fromkeys(issues))
             method = "llm"
         except Exception as e:  # noqa: BLE001
             log("warning", "LLM 质检失败，降级规则质检", error=str(e))
@@ -608,7 +622,9 @@ def selfcheck_node(state: dict) -> dict:
     else:
         rule_need, rule_issues = _rule_selfcheck(state)
         need_human = rule_need or (not report.passed)
-        issues = list(dict.fromkeys(rule_issues + report.issues))
+        issues = list(dict.fromkeys(
+            to_plain_text(str(i)) for i in (rule_issues + report.issues) if str(i).strip()
+        ))
 
     # 审核轮次与结论留档：前端可看到"第几轮、为什么打回、重写后是否通过"，
     # 以及每条事实的原文证据链，这是多 Agent 协作可观测的最小单元。
@@ -634,6 +650,7 @@ def selfcheck_node(state: dict) -> dict:
                 issues=issues, need_human=need_human,
                 evidence_passed=report.passed)
     verdict_txt = "通过" if not need_human else ("打回（" + "；".join(issues) + "）")
+    method_label = "模型审核" if method == "llm" else "规则审核"
     return {
         "need_human": need_human,
         "review_issues": list(issues) if need_human else [],
@@ -643,7 +660,7 @@ def selfcheck_node(state: dict) -> dict:
         "evidence_report": evidence_summary,
         "cost_tier": route["tier"], "cost_reasons": route["reasons"],
         "cost_usage": usage,
-        "trace": state.get("trace", []) + [f"审核[{method}]第{round_no}轮：{verdict_txt}"],
+        "trace": state.get("trace", []) + [f"{method_label}第{round_no}轮：{verdict_txt}"],
     }
 
 
@@ -668,7 +685,7 @@ def escalate_node(state: dict) -> dict:
     trace_event(tid, "escalate", reason=reason,
                 reason_code=info["reason_code"], evidence=info["evidence"])
     return {"handoff": handoff,
-            "trace": state.get("trace", []) + [f"转人工：{reason}（{info['reason_code']}）"]}
+            "trace": state.get("trace", []) + [f"转人工：{reason}，原因码已记入交接单与快照"]}
 
 
 def clarify_node(state: dict) -> dict:
@@ -677,7 +694,9 @@ def clarify_node(state: dict) -> dict:
     多轮靠 checkpointer 保存的 messages 实现，第二轮进来能接着上一轮聊。
     """
     tid = state.get("ticket_id", "")
-    missing = state.get("missing_info", [])
+    missing = [
+        to_plain_text(str(m)) for m in state.get("missing_info", []) if str(m).strip()
+    ]
     question = "您好，为了尽快帮您处理，请补充：" + "、".join(missing) + "。"
     save_ticket(tid, state.get("raw_text", ""), state.get("category", ""),
                 state.get("confidence", 0.0), False)

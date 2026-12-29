@@ -228,7 +228,7 @@ def test_escalate_node_produces_structured_handoff():
     assert h["reason_code"] == "POLICY_RISK"
     assert h["sla_minutes"] == 30
     assert "赔付" in h["evidence"] or "投诉" in h["evidence"]
-    assert "POLICY_RISK" in out["trace"][-1]
+    assert "风险承诺需人工" in out["trace"][-1]
 
 
 def test_run_ticket_escalation_auto_enqueues(tmp_db):
