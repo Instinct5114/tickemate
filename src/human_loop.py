@@ -185,7 +185,7 @@ def enqueue(
     ai_draft: str = "",
     sla_minutes: int | None = None,
 ) -> int:
-    """转人工即入队。同 decision_id 幂等，重复调用不产生重复工单。"""
+    """转人工即入队。同 decision_id 幂等；同票据已有未结工单时复用之，避免重复堆积。"""
     code = reason_code if reason_code in REASON_POLICY else "UNKNOWN"
     label, default_sla = REASON_POLICY[code]
     sla = int(sla_minutes or default_sla)
@@ -196,6 +196,25 @@ def enqueue(
             ).fetchone()
             if exists:
                 return int(exists["id"])
+        # 同一会话/工单被多次转人工（例如用户补充描述后再次触发）时，
+        # 复用未结工单并刷新描述，而不是不断新建待办把队列塞满。
+        if ticket_id:
+            active = conn.execute(
+                "SELECT id FROM human_queue WHERE ticket_id=?"
+                " AND status IN ('pending','claimed','returned') ORDER BY id DESC LIMIT 1",
+                (ticket_id,),
+            ).fetchone()
+            if active:
+                qid = int(active["id"])
+                conn.execute(
+                    "UPDATE human_queue SET query=?, category=?, reason_code=?, reason=?,"
+                    " evidence=?, ai_draft=?, sla_minutes=?, updated_at=CURRENT_TIMESTAMP"
+                    " WHERE id=?",
+                    (query, category, code, reason or label, evidence, ai_draft, sla, qid),
+                )
+                _log_event(cur=conn.cursor(), queue_id=qid, action="note", actor="system",
+                           detail="用户追加描述，已更新工单内容")
+                return qid
         cur = conn.execute(
             "INSERT INTO human_queue(decision_id, ticket_id, query, category, reason_code,"
             " reason, evidence, ai_draft, sla_minutes) VALUES (?,?,?,?,?,?,?,?,?)",
@@ -205,6 +224,18 @@ def enqueue(
         qid = int(cur.lastrowid or 0)
         _log_event(cur, qid, "enqueue", "system", f"{code}: {reason or label}")
         return qid
+
+
+def latest_by_ticket(ticket_id: str) -> dict | None:
+    """按会话/工单号取最近一张人工工单，供用户对话面板接收人工回复。"""
+    if not ticket_id:
+        return None
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT id FROM human_queue WHERE ticket_id=? ORDER BY id DESC LIMIT 1",
+            (ticket_id,),
+        ).fetchone()
+    return get_queue_item(int(row["id"])) if row else None
 
 
 def get_queue_item(queue_id: int) -> dict | None:

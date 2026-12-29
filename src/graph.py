@@ -393,11 +393,12 @@ def run_ticket(
 
     # 3.6) 转人工自动入坐席队列（第④项）：与决策快照靠 decision_id 关联，
     #      结单时据此自动回流反馈/难例池。幂等、失败不影响工单返回。
+    human_queue_id = 0
     if result.get("need_human"):
         try:
             from .human_loop import enqueue
             h = result.get("handoff") or {}
-            enqueue(
+            human_queue_id = int(enqueue(
                 decision_id=decision_id,
                 ticket_id=ticket_id,
                 query=content,
@@ -407,7 +408,7 @@ def run_ticket(
                 evidence=h.get("evidence", ""),
                 ai_draft=draft,
                 sla_minutes=h.get("sla_minutes"),
-            )
+            ) or 0)
         except Exception:  # noqa: BLE001
             pass
 
@@ -465,6 +466,7 @@ def run_ticket(
         conversation=[ConversationTurn(**t) for t in full_convo],
         trace=[to_plain_text(str(t)) for t in (result.get("trace") or [])],
         decision_id=decision_id,
+        human_queue_id=human_queue_id,
         cost=cost_report,
         experiment=assignment or {},
         prompt_version=prompt_bundle["prompt_version"],

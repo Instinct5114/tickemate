@@ -214,6 +214,8 @@ tr:last-child td{border-bottom:0}tbody tr:hover{background:#fafbfe}
 .bubble.me{align-self:flex-end;background:var(--brand);color:#fff;border-bottom-right-radius:3px}
 .bubble.bot{align-self:flex-start;background:#fff;border:1px solid var(--line);border-bottom-left-radius:3px}
 .bubble.bot.typing{display:flex;gap:5px;align-items:center;padding:13px 15px}
+.bubble.agent{align-self:flex-start;background:#eef6ff;border:1px solid #c7ddf5;border-left:3px solid var(--brand);border-radius:11px;border-bottom-left-radius:3px}
+.bubble-who{font-size:10.5px;font-weight:700;color:var(--brand);margin-bottom:4px}
 .dot{width:6px;height:6px;border-radius:50%;background:#94a3b8;animation:bl 1.2s infinite}
 .dot:nth-child(2){animation-delay:.2s}.dot:nth-child(3){animation-delay:.4s}
 @keyframes bl{0%,60%,100%{opacity:.3}30%{opacity:1}}
@@ -766,13 +768,18 @@ function closeGovernanceMenu(){
   $('subnav').classList.remove('show');
   $('group-toggle').classList.remove('open');
 }
-$('group-toggle').onclick=e=>{
-  e.stopPropagation();
-  if($('subnav').classList.contains('show')) closeGovernanceMenu(); else openGovernanceMenu();
-};
-document.addEventListener('click', e=>{
-  if(!$('subnav').contains(e.target) && !$('group-toggle').contains(e.target)) closeGovernanceMenu();
-});
+let govCloseTimer=null;
+function cancelGovernanceClose(){
+  if(govCloseTimer){ clearTimeout(govCloseTimer); govCloseTimer=null; }
+}
+function scheduleGovernanceClose(){
+  cancelGovernanceClose();
+  govCloseTimer=setTimeout(closeGovernanceMenu, 180);
+}
+$('group-toggle').addEventListener('mouseenter',()=>{ cancelGovernanceClose(); openGovernanceMenu(); });
+$('group-toggle').addEventListener('mouseleave',scheduleGovernanceClose);
+$('subnav').addEventListener('mouseenter',cancelGovernanceClose);
+$('subnav').addEventListener('mouseleave',scheduleGovernanceClose);
 document.addEventListener('keydown', e=>{ if(e.key==='Escape') closeGovernanceMenu(); });
 function setView(v){
   if(!VIEW_META[v]) v='workbench';
@@ -783,6 +790,7 @@ function setView(v){
   $('crumb-title').textContent=VIEW_META[v][0];
   $('crumb-sub').textContent=VIEW_META[v][1];
   LOADERS[v]().catch(e=>toast(e.message,'err'));
+  if(v==='portal'&&activeHuman) pollHumanReply();
 }
 document.querySelectorAll('.navitem').forEach(b=>b.onclick=()=>setView(b.dataset.view));
 function switchView(v){ setView(v==='user'?'portal':'workbench'); }
@@ -916,18 +924,60 @@ const USER_ORDERS={
   C003:[{id:'A1003',s:'异常'},{id:'A1020',s:'拦截中'},{id:'A1030',s:'运输中'},{id:'A1041',s:'已发货'}]
 };
 let convHistory=[], currentThread='', userTurn=0;
+let activeHuman=null, humanPollTimer=null, humanNoticeEl=null, lastShownReply='';
+function stopHumanPoll(){
+  if(humanPollTimer){ clearInterval(humanPollTimer); humanPollTimer=null; }
+}
+function humanReplyLabel(it){
+  return it.assignee?('人工客服 · '+it.assignee):'人工客服';
+}
+async function pollHumanReply(){
+  if(!activeHuman||!currentThread) return;
+  // 仅停在用户对话页且页面可见时轮询，避免后台空转吃掉接口限流额度
+  if(document.hidden||currentView!=='portal') return;
+  try{
+    const r=await api('/human/queue/ticket/'+encodeURIComponent(currentThread));
+    const it=r&&r.item;
+    if(!it) return;
+    activeHuman=it;
+    if(humanNoticeEl){
+      const tips={pending:'已转交人工客服，正在等待坐席接单',
+        claimed:'人工客服'+(it.assignee?(' '+it.assignee):'')+' 已接单，正在为您处理',
+        returned:'工单已退回重新核查，处理完成后会在这里回复您',
+        resolved:'人工客服已回复'};
+      humanNoticeEl.textContent=tips[it.status]||humanNoticeEl.textContent;
+    }
+    const key=it.id+':'+(it.resolved_at||'')+':'+(it.resolution||'');
+    if(it.status==='resolved'&&it.resolution&&lastShownReply!==key){
+      lastShownReply=key;
+      bubble('agent', it.resolution, humanReplyLabel(it));
+      convHistory.push({role:'assistant',content:plain(it.resolution)});
+      stopHumanPoll();
+    }
+  }catch(e){ /* 轮询失败不打断对话 */ }
+}
+function startHumanPoll(){
+  stopHumanPoll();
+  pollHumanReply();
+  humanPollTimer=setInterval(pollHumanReply, 6000);
+}
 function onUserChange(){
   const cid=$('login-user').value;
   $('login-order').innerHTML=(USER_ORDERS[cid]||[]).map(o=>`<option value="${o.id}">${o.id} · ${o.s}</option>`).join('');
 }
 function resetConversation(){
+  stopHumanPoll();
+  activeHuman=null; humanNoticeEl=null; lastShownReply='';
   convHistory=[]; currentThread='U-'+$('login-user').value+'-'+String(Date.now()).slice(-6);
   $('chat-body').innerHTML='<div class="bubble bot">您好，我是智能客服小 T，请问有什么可以帮您？</div>';
 }
 $('login-user').onchange=()=>{ onUserChange(); resetConversation(); };
 $('btn-newchat').onclick=resetConversation;
 onUserChange(); resetConversation();
-function bubble(cls,text){ const b=document.createElement('div'); b.className='bubble '+cls; b.textContent=(cls==='bot'?plain(text):text);
+function bubble(cls,text,label){ const b=document.createElement('div'); b.className='bubble '+cls;
+  b.textContent=(cls==='me'?text:plain(text));
+  if(label){ const who=document.createElement('div'); who.className='bubble-who'; who.textContent=(label||'人工客服').trim();
+    b.insertBefore(who, b.firstChild); }
   $('chat-body').appendChild(b); $('chat-body').scrollTop=1e6; return b; }
 function typingBubble(){ const b=document.createElement('div'); b.className='bubble bot typing';
   b.innerHTML='<span class="dot"></span><span class="dot"></span><span class="dot"></span>';
@@ -949,8 +999,16 @@ async function sendUser(){
       $('chat-body').appendChild(n); $('chat-body').scrollTop=1e6;
     }
     bubble('bot',d.draft_reply||'已收到您的问题，正在核实。');
-    if(d.need_human){ const n=document.createElement('div'); n.className='notice';
-      n.textContent='已转交人工客服，工作时间内 2 小时内回复您'; $('chat-body').appendChild(n); $('chat-body').scrollTop=1e6; }
+    if(d.need_human){
+      if(!humanNoticeEl||!document.body.contains(humanNoticeEl)){
+        humanNoticeEl=document.createElement('div'); humanNoticeEl.className='notice';
+        humanNoticeEl.textContent='已转交人工客服，工作时间内 2 小时内回复您';
+        $('chat-body').appendChild(humanNoticeEl);
+      }
+      activeHuman={id:d.human_queue_id||0,status:'pending'};
+      startHumanPoll();
+      $('chat-body').scrollTop=1e6;
+    }
   }catch(e){ t.remove(); bubble('bot','请求失败：'+e.message); }
   finally{ $('chat-send').disabled=false; }
 }

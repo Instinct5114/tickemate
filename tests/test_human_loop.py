@@ -275,3 +275,81 @@ def test_run_ticket_escalation_auto_enqueues(tmp_db):
     items = list_queue()
     assert any(i["ticket_id"] == "T-AUTO" and i["decision_id"] == out.decision_id
                for i in items)
+
+
+def test_enqueue_reuses_active_ticket_and_updates_query(tmp_db):
+    """同一会话多次转人工复用未结工单并刷新描述，不重复堆积待办。"""
+    from src import human_loop as hl
+
+    d1 = _make_decision(tmp_db, query="我的快递丢了")
+    d2 = tmp_db.save_decision(
+        ticket_id="T-H1", query="补充：订单 A1002 显示派送失败", category="物流异常",
+        confidence=0.3, draft_reply="请提供订单号", need_human=True,
+        handoff_reason="置信度不足", handoff_reason_code="LOW_CONFIDENCE", git_sha="abc1234",
+    )
+    q1 = hl.enqueue(d1, "T-H1", "我的快递丢了", "物流异常", "LOW_CONFIDENCE")
+    q2 = hl.enqueue(d2, "T-H1", "补充：订单 A1002 显示派送失败", "物流异常", "LOW_CONFIDENCE")
+    assert q1 == q2
+    assert hl.queue_stats()["total"] == 1
+    item = hl.get_queue_item(q1)
+    assert item["query"] == "补充：订单 A1002 显示派送失败"
+    assert [e["action"] for e in item["events"]] == ["enqueue", "note"]
+
+    # 结单后再转人工属于新问题，允许新建工单
+    hl.resolve(q1, "已协助登记补发", "坐席A", to_hard_case=False)
+    d3 = tmp_db.save_decision(
+        ticket_id="T-H1", query="新问题：申请退款", category="退款售后",
+        confidence=0.3, draft_reply="请提供订单号", need_human=True,
+        handoff_reason="置信度不足", handoff_reason_code="LOW_CONFIDENCE", git_sha="abc1234",
+    )
+    q3 = hl.enqueue(d3, "T-H1", "新问题：申请退款", "退款售后", "LOW_CONFIDENCE")
+    assert q3 != q1
+    assert hl.queue_stats()["total"] == 2
+
+
+def test_ticket_process_links_human_queue_and_reply(tmp_db):
+    """用户对话转人工后，按会话号能查到工单与结单回复，且不重复建单。"""
+    from fastapi.testclient import TestClient
+    from src.api import app
+
+    thread = "U-C002-BRIDGE"
+    with TestClient(app) as client:
+        r = client.post("/tickets/process", json={
+            "ticket_id": thread, "thread_id": thread,
+            "content": "有个问题", "customer_id": "C002", "order_id": "A1002",
+        })
+        assert r.status_code == 200, r.text
+        out = r.json()
+        assert out["need_human"] is True
+        qid = out["human_queue_id"]
+        assert qid > 0, "转人工响应必须带人工队列工单号"
+
+        item = client.get(f"/human/queue/ticket/{thread}").json()["item"]
+        assert item and item["id"] == qid and item["status"] == "pending"
+        # 单条详情路由不受影响
+        assert client.get(f"/human/queue/{qid}").status_code == 200
+
+        # 同会话再次触发转人工：复用同一张工单，不堆出新待办
+        r2 = client.post("/tickets/process", json={
+            "ticket_id": thread, "thread_id": thread,
+            "content": "还是有个问题，麻烦人工看看", "customer_id": "C002", "order_id": "A1002",
+        })
+        assert r2.status_code == 200
+        out2 = r2.json()
+        assert out2["need_human"] is True and out2["human_queue_id"] == qid
+
+        assert client.post(f"/human/queue/{qid}/claim",
+                           json={"assignee": "agent-01"}).status_code == 200
+        final = "您好，已核实订单 A1002 派送异常，已为您登记优先派送。"
+        r = client.post(f"/human/queue/{qid}/resolve",
+                        json={"resolution": final, "actor": "agent-01"})
+        assert r.status_code == 200, r.text
+        assert r.json()["item"]["status"] == "resolved"
+
+        # 对话面板轮询到的就是人工结单回复
+        item = client.get(f"/human/queue/ticket/{thread}").json()["item"]
+        assert item["status"] == "resolved"
+        assert item["resolution"] == final
+
+        # 未知会话返回空，不报 404
+        assert client.get("/human/queue/ticket/not-exist").json()["item"] is None

@@ -119,6 +119,9 @@ class TicketOut(BaseModel):
     decision_id: int = Field(
         default=0, description="本轮决策快照 ID，提交 /feedback 时回传可关联版本与检索上下文"
     )
+    human_queue_id: int = Field(
+        default=0, description="转人工时对应的人工队列工单 ID，对话面板据此接收人工回复"
+    )
     cost: dict = Field(
         default_factory=dict,
         description="成本分级路由与 token/费用归因：tier/reasons/calls/total_tokens/estimated_cost_cny",

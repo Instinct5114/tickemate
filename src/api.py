@@ -32,7 +32,7 @@ from .db import (add_hard_case, cost_stats, feedback_stats, feedback_stats_by_ve
                  save_feedback_with_context, ticket_stats)
 from .graph import run_ticket
 from .human_loop import (REASON_POLICY, add_note, claim, get_queue_item,
-                         list_queue, queue_stats, resolve, return_to_ai)
+                         latest_by_ticket, list_queue, queue_stats, resolve, return_to_ai)
 from .kb_registry import (archive, audit_log, delete_entry, detect_conflicts,
                           list_entries, publish, upsert_entry)
 from .logging_conf import fallback_counts, log, read_trace, setup_logging
@@ -570,6 +570,12 @@ def human_queue_list(status: Optional[str] = None, assignee: Optional[str] = Non
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return {"stats": queue_stats(), "items": items}
+
+
+@app.get("/human/queue/ticket/{ticket_id}")
+def human_queue_by_ticket(ticket_id: str) -> dict:
+    """按会话/工单号取最近一张人工工单（含状态与结单回复），供对话面板接收人工回复。"""
+    return {"item": latest_by_ticket(ticket_id)}
 
 
 @app.get("/human/queue/{queue_id}")
