@@ -41,9 +41,11 @@ def test_process_endpoint():
 
 
 def test_process_rejects_empty_content():
-    """入参校验应该在框架层就被拦住，而不是传到模型那里。"""
-    r = client.post("/tickets/process", json={"ticket_id": "T-802", "content": "x"})
+    """空内容在框架层被拦住；单字（如「哎」）是真实客户表达，应正常受理。"""
+    r = client.post("/tickets/process", json={"ticket_id": "T-802", "content": ""})
     assert r.status_code == 422
+    r2 = client.post("/tickets/process", json={"ticket_id": "T-802", "content": "哎"})
+    assert r2.status_code == 200
 
 
 def test_stats_endpoint():

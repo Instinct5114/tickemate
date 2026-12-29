@@ -154,14 +154,41 @@ def prometheus_metrics() -> str:
     return render_metrics()
 
 
+def _build_id() -> str:
+    """当前代码版本标识，供页面核对是否加载到最新前端/后端。"""
+    import subprocess
+    from pathlib import Path
+    try:
+        sha = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=Path(__file__).resolve().parent.parent,
+            text=True, timeout=2,
+        ).strip()
+        return f"{__version__} ({sha})" if sha else __version__
+    except Exception:  # noqa: BLE001 - 非 git 环境（如镜像构建）不影响服务
+        return __version__
+
+
+BUILD_ID = _build_id()
+
+
+@app.get("/build")
+def build_info() -> dict:
+    """公开版本信息：验收时核对页面与服务端是否为同一构建。"""
+    return {"build": BUILD_ID, "version": __version__}
+
+
 @app.get("/", response_class=HTMLResponse)
 def demo_home():
     """单端口演示首页：用 FileResponse 实时读 web/demo.html，改样式不必重启容器。
 
     前端零密钥：登录后由服务端下发 HttpOnly 用户会话，页面不接触 API_KEYS。
+    禁止浏览器缓存，避免改版后仍显示旧页面导致验收结果失真。
     """
     from .demo_page import demo_html_path
-    return FileResponse(demo_html_path(), media_type="text/html")
+    return FileResponse(demo_html_path(), media_type="text/html",
+                        headers={"Cache-Control": "no-store, must-revalidate",
+                                 "X-Tickemate-Build": BUILD_ID})
 
 
 @app.post("/session/login")
@@ -414,6 +441,8 @@ def customer_orders(customer_id: str, _=Depends(guard)) -> dict:
 @app.post("/tickets/process", response_model=TicketOut)
 def process_ticket(payload: TicketIn, request: Request, _=Depends(guard)) -> TicketOut:
     """处理一条工单。thread_id 缺省用工单号，传入相同值即为同一会话（多轮）。"""
+    if not payload.content.strip():
+        raise HTTPException(status_code=400, detail="请输入您想咨询的问题")
     # 身份归属校验：登录客户不能查询别人的订单，在入口直接拒绝，不落脏决策
     if payload.customer_id and payload.order_id:
         row = query_order(payload.order_id)

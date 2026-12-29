@@ -599,11 +599,29 @@ def _template_draft(state: dict, hits: list[KbHit]) -> str:
     return base
 
 
+POLICY_RISK_TERMS = ("保证赔", "必须赔", "赔偿", "索赔", "投诉", "曝光",
+                     "举报", "监管", "起诉", "律师", "媒体", "消协")
+POLICY_RISK_ISSUE = "涉及投诉/赔付/监管风险，按岗位规范须转人工"
+
+
+def is_policy_risk(state: dict) -> bool:
+    """确定性合规护栏：涉及投诉/赔付/监管等表达一律不得由 AI 直接答复。
+
+    这条规则必须前置且不可被模型审核覆盖，否则"我要投诉你们"这类明确风险
+    表达在知识库恰好有命中、置信度又过线时会被 AI 长话术直接放行。
+    """
+    text = str(state.get("raw_text", ""))
+    return any(k in text for k in POLICY_RISK_TERMS)
+
+
 def _rule_selfcheck(state: dict) -> tuple[bool, list[str]]:
     """规则版质检：快、稳、零成本，作为 LLM 不可用时的兜底。"""
     draft = state.get("draft_reply", "")
     hits = state.get("kb_hits", [])
     issues: list[str] = []
+    if is_policy_risk(state):
+        issues.append(POLICY_RISK_ISSUE)
+        return True, issues
     if not draft:
         issues.append("草稿为空")
     if not hits:
@@ -679,6 +697,12 @@ def selfcheck_node(state: dict) -> dict:
         issues = list(dict.fromkeys(
             to_plain_text(str(i)) for i in (rule_issues + report.issues) if str(i).strip()
         ))
+
+    # 合规护栏不可被 LLM 审核覆盖：命中即强制转人工，且不应交给专家重写。
+    if is_policy_risk(state):
+        need_human = True
+        if POLICY_RISK_ISSUE not in issues:
+            issues.insert(0, POLICY_RISK_ISSUE)
 
     # 审核轮次与结论留档：前端可看到"第几轮、为什么打回、重写后是否通过"，
     # 以及每条事实的原文证据链，这是多 Agent 协作可观测的最小单元。

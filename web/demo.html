@@ -189,6 +189,10 @@ tr:last-child td{border-bottom:0}tbody tr:hover{background:#fafbfe}
 .draft{background:#f8fafc;border:1px solid var(--line);border-left:2px solid var(--brand);
   border-radius:7px;padding:11px 13px;font-size:13px;white-space:pre-wrap;color:var(--ink)}
 .draft.handoff{background:var(--warn-soft);border-color:#f8dfa6;border-left-color:var(--warn)}
+.msglist{max-height:260px;overflow-y:auto;border:1px solid var(--line);border-radius:8px;background:#f8fafc}
+.msgitem{padding:9px 12px;font-size:12.5px;line-height:1.55;white-space:pre-wrap;border-bottom:1px solid var(--line)}
+.msgitem:last-child{border-bottom:none}
+.msgmeta{display:flex;justify-content:space-between;gap:10px;font-size:10.5px;color:var(--brand);font-weight:700;margin-bottom:3px}
 .kbhit{border:1px solid var(--line);border-radius:8px;padding:9px 11px;margin-bottom:7px;font-size:12px;background:#fafbfd}
 .kbhit .src{font-size:10.5px;font-weight:700;color:var(--brand);margin-bottom:3px;display:flex;justify-content:space-between;gap:8px}
 .kbtext.clamp{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
@@ -209,6 +213,7 @@ tr:last-child td{border-bottom:0}tbody tr:hover{background:#fafbfe}
 .chat-login{padding:9px 14px;background:#f8fafc;border-bottom:1px solid var(--line);display:flex;
   align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--muted)}
 .chat-login select,.chat-login input{width:auto;padding:4px 8px;font-size:11.5px}
+.chat-identity{padding:7px 14px;background:#eff6ff;border-bottom:1px solid #dbeafe;color:#1e40af;font-size:11.5px}
 .chat-body{flex:1;overflow-y:auto;padding:18px;display:flex;flex-direction:column;gap:11px;background:#f8fafc}
 .bubble{max-width:82%;padding:10px 13px;border-radius:11px;font-size:12.5px;white-space:pre-wrap;word-break:break-word}
 .bubble.me{align-self:flex-end;background:var(--brand);color:#fff;border-bottom-right-radius:3px}
@@ -452,7 +457,7 @@ label.chk input{width:auto;margin:0}
 
       <!-- ============ 2. 用户对话 ============ -->
       <section class="view" id="view-portal">
-        <div class="pagehead"><div><h1>用户对话</h1><p>登录态多轮对话，验证身份识别、关联订单带入与人工兜底</p></div></div>
+        <div class="pagehead"><div><h1>用户对话</h1><p>登录态多轮对话，验证身份识别、关联订单带入与人工兜底 <span class="mono" id="build-tag" style="font-size:11px;color:var(--muted);margin-left:8px"></span></p></div></div>
         <div class="portal-wrap"><div class="card chat">
           <div class="chat-head"><div class="ava"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></div>
             <div><div class="t">智能客服小 T</div><div class="s">7×24 在线 · 自动识别登录身份 · 疑难问题转人工</div></div></div>
@@ -462,6 +467,7 @@ label.chk input{width:auto;margin:0}
             <span>关联订单</span><select id="login-order"></select>
             <button class="iconbtn sm" id="btn-newchat" style="margin-left:auto">新会话</button>
           </div>
+          <div id="chat-identity" class="chat-identity" style="display:none"></div>
           <div class="chat-body" id="chat-body"><div class="bubble bot">您好，我是智能客服小 T，请问有什么可以帮您？</div></div>
           <div class="chat-input"><input id="chat-msg" placeholder="描述您的问题，如：我的快递三天没更新了" onkeydown="if(event.key==='Enter')sendUser()"><button class="iconbtn primary" id="chat-send">发送</button></div>
         </div></div>
@@ -734,21 +740,23 @@ function forceLogin(clearPassword=true){
   if(clearPassword) $('login-password').value='';
 }
 function errText(data, fallback){
-  if(typeof data==='string') return data || fallback || '请求失败';
+  const zh=s=>String(s||'').replace(/String should have at least \d+ characters/g,'内容不能为空')
+    .replace(/Field required/g,'缺少必填项').replace(/Internal Server Error/g,'服务暂时不可用，请稍后重试');
+  if(typeof data==='string') return zh(data) || fallback || '请求失败';
   if(Array.isArray(data)){
     const text=data.map(x=>{
       if(x && typeof x==='object'){
         const loc=Array.isArray(x.loc)?x.loc.filter(k=>k!=='body').join('.'):'';
-        return (loc?loc+'：':'')+(x.msg||JSON.stringify(x));
+        return (loc?loc+'：':'')+zh(x.msg||JSON.stringify(x));
       }
-      return String(x);
+      return zh(String(x));
     }).filter(Boolean).join('；');
     return text || fallback || '请求失败';
   }
   if(data && typeof data==='object'){
-    if(typeof data.detail==='string') return data.detail;
+    if(typeof data.detail==='string') return zh(data.detail);
     if(data.detail!=null) return errText(data.detail, fallback);
-    if(data.message) return String(data.message);
+    if(data.message) return zh(data.message);
     return JSON.stringify(data);
   }
   return fallback || '请求失败';
@@ -987,13 +995,37 @@ function renderWorkbench(d){
 }
 
 /* ---------------- 用户门户 ---------------- */
-let convHistory=[], currentThread='', userTurn=0, identityShown=false;
+let convHistory=[], currentThread='', sendChain=Promise.resolve();
 let activeHuman=null, humanPollTimer=null, humanNoticeEl=null, lastShownReply='', lastNoticeStatus='';
 function stopHumanPoll(){
   if(humanPollTimer){ clearInterval(humanPollTimer); humanPollTimer=null; }
 }
 function humanReplyLabel(it){
   return it.assignee?('人工客服 · '+it.assignee):'人工客服';
+}
+function updateIdentity(d){
+  const el=$('chat-identity'); if(!el) return;
+  if(!d.customer_info&&!d.order_info&&d.identity_verified!==false) return;
+  const bits=[];
+  if(d.customer_info) bits.push(d.customer_info.level+'会员');
+  if(d.order_info) bits.push('订单'+d.order_info.order_id+'（'+d.order_info.status+'）');
+  if(d.identity_verified===false) bits.push('订单与登录客户不匹配，已停止读取');
+  el.textContent=bits.length?('已识别：'+bits.join(' · ')):'';
+  el.style.display=bits.length?'block':'none';
+}
+function setHumanNotice(text, status){
+  if(!text){
+    if(humanNoticeEl&&document.body.contains(humanNoticeEl)) humanNoticeEl.remove();
+    humanNoticeEl=null; lastNoticeStatus='';
+    return;
+  }
+  if(!humanNoticeEl||!document.body.contains(humanNoticeEl)){
+    humanNoticeEl=document.createElement('div'); humanNoticeEl.className='notice';
+    $('chat-body').appendChild(humanNoticeEl);
+  }
+  humanNoticeEl.textContent=text;
+  lastNoticeStatus=status||'pending';
+  $('chat-body').scrollTop=1e6;
 }
 async function pollHumanReply(){
   if(!activeHuman||!currentThread) return;
@@ -1004,10 +1036,12 @@ async function pollHumanReply(){
     const it=r&&r.item;
     if(!it) return;
     activeHuman=it;
-    // 只在状态真正变化时更新提示，避免轮询抹掉"补充已同步给坐席"这类即时反馈
-    if(humanNoticeEl&&it.status!==lastNoticeStatus){
+    // 接管期"补充已同步给坐席"是比等待接单更具体的即时反馈，不被轮询抹掉
+    const keepTakeover=(it.status==='pending'&&lastNoticeStatus==='takeover');
+    if(humanNoticeEl&&it.status!==lastNoticeStatus&&!keepTakeover){
       lastNoticeStatus=it.status;
-      const tips={pending:'当前由人工客服为您服务，正在等待坐席接单',
+      const sla=it.sla_minutes?(it.sla_minutes<60?(it.sla_minutes+' 分钟'):(Math.floor(it.sla_minutes/60)+' 小时')):'';
+      const tips={pending:'当前由人工客服为您服务，'+(sla?('预计 '+sla+'内回复您'):'正在等待坐席接单'),
         claimed:'当前由人工客服为您服务，'+(it.assignee?('坐席 '+it.assignee+' 正在为您处理'):'正在为您处理'),
         returned:'工单已退回重新核查，处理完成后会在这里回复您',
         rerun_resolved:'智能客服已重新核实并回复',
@@ -1020,7 +1054,7 @@ async function pollHumanReply(){
       bubble('agent', it.resolution, humanReplyLabel(it));
       // 人工回复带 speaker=human 写进多轮历史：下一轮 AI 知道人工说过什么
       convHistory.push({role:'assistant',content:plain(it.resolution),speaker:'human'});
-      if(humanNoticeEl) humanNoticeEl.textContent='人工客服已回复，如有其他问题可继续咨询';
+      setHumanNotice('人工客服已回复，如有其他问题可继续咨询','resolved');
       activeHuman=null;
       stopHumanPoll();
     }
@@ -1029,7 +1063,7 @@ async function pollHumanReply(){
       lastShownReply=key;
       bubble('bot', it.resolution, '智能客服（重新核实）');
       convHistory.push({role:'assistant',content:plain(it.resolution),speaker:'ai'});
-      if(humanNoticeEl) humanNoticeEl.textContent='智能客服已重新核实并回复';
+      setHumanNotice('智能客服已重新核实并回复','rerun_resolved');
       activeHuman=null;
       stopHumanPoll();
     }
@@ -1048,12 +1082,14 @@ async function onUserChange(){
     $('login-order').innerHTML=orders.map(o=>
       `<option value="${esc(o.order_id)}">${esc(o.order_id)} · ${esc(o.status)}</option>`
     ).join('') || '<option value="">该客户暂无订单</option>';
+    updateIdentity({});
   }catch(e){ $('login-order').innerHTML='<option value="">订单加载失败</option>'; }
 }
 function resetConversation(){
   stopHumanPoll();
-  activeHuman=null; humanNoticeEl=null; lastShownReply=''; lastNoticeStatus=''; identityShown=false;
+  activeHuman=null; humanNoticeEl=null; lastShownReply=''; lastNoticeStatus='';
   convHistory=[]; currentThread='U-'+$('login-user').value+'-'+String(Date.now()).slice(-6);
+  $('chat-identity').style.display='none'; $('chat-identity').textContent='';
   $('chat-body').innerHTML='<div class="bubble bot">您好，我是智能客服小 T，请问有什么可以帮您？</div>';
 }
 $('login-user').onchange=()=>{ onUserChange(); resetConversation(); };
@@ -1067,52 +1103,44 @@ function bubble(cls,text,label){ const b=document.createElement('div'); b.classN
 function typingBubble(){ const b=document.createElement('div'); b.className='bubble bot typing';
   b.innerHTML='<span class="dot"></span><span class="dot"></span><span class="dot"></span>';
   $('chat-body').appendChild(b); $('chat-body').scrollTop=1e6; return b; }
-async function sendUser(){
+// 连发多条时串行处理：任一时刻只保留一个请求与一个输入中气泡，避免乱序与状态竞态
+function sendUser(){
   const text=$('chat-msg').value.trim(); if(!text) return;
-  $('chat-msg').value=''; $('chat-send').disabled=true;
-  const myTurn=++userTurn; bubble('me',text); const t=typingBubble();
+  $('chat-msg').value='';
+  sendChain=sendChain.then(()=>sendUserOnce(text)).catch(()=>{});
+}
+async function sendUserOnce(text){
+  const tid=currentThread;
+  $('chat-send').disabled=true;
+  bubble('me',text);
+  const t=typingBubble();
   try{
-    const d=await post('/tickets/process',{ticket_id:currentThread,thread_id:currentThread,content:text,
+    const d=await post('/tickets/process',{ticket_id:tid,thread_id:tid,content:text,
       customer_id:$('login-user').value,order_id:$('login-order').value||null,history:convHistory});
     t.remove();
-    if(myTurn!==userTurn) return;
+    if(tid!==currentThread) return;
+    updateIdentity(d);
     if(Array.isArray(d.conversation)&&d.conversation.length)
       convHistory=d.conversation.map(x=>({role:x.role,content:x.content,speaker:x.speaker||'ai'}));
-    if(!identityShown&&(d.customer_info||d.order_info)){
-      identityShown=true;
-      const bits=[]; if(d.customer_info) bits.push(d.customer_info.level+'会员');
-      if(d.order_info) bits.push('订单'+d.order_info.order_id+'（'+d.order_info.status+'）');
-      const n=document.createElement('div'); n.className='notice'; n.textContent='已识别：'+bits.join(' · ');
-      $('chat-body').appendChild(n); $('chat-body').scrollTop=1e6;
-    }
-    // 人工接管中：AI 不插话，只把客户补充同步给坐席并继续轮询人工回复
+    // 人工接管中：AI 不插话，只把客户补充同步给坐席；只在首次进入接管时更新提示
     if(d.session_mode==='human_takeover'){
-      if(!humanNoticeEl||!document.body.contains(humanNoticeEl)){
-        humanNoticeEl=document.createElement('div'); humanNoticeEl.className='notice';
-        $('chat-body').appendChild(humanNoticeEl);
-      }
-      humanNoticeEl.textContent='当前由人工客服为您服务，您的补充已同步给坐席';
-      lastNoticeStatus='pending';
+      if(lastNoticeStatus!=='takeover')
+        setHumanNotice('当前由人工客服为您服务，您的补充已同步给坐席','takeover');
       activeHuman={id:d.human_queue_id||0,status:'pending'};
       startHumanPoll();
-      $('chat-body').scrollTop=1e6;
       return;
     }
+    // 已结单后重新咨询：清掉陈旧的"等待坐席接单"提示
+    if(lastNoticeStatus==='resolved'||lastNoticeStatus==='rerun_resolved') setHumanNotice('');
     bubble('bot',d.customer_reply||d.draft_reply||'已收到您的问题，正在核实。');
     if(d.need_human){
-      if(!humanNoticeEl||!document.body.contains(humanNoticeEl)){
-        humanNoticeEl=document.createElement('div'); humanNoticeEl.className='notice';
-        $('chat-body').appendChild(humanNoticeEl);
-      }
       const sla=(d.handoff&&d.handoff.sla)?String(d.handoff.sla).replace('响应','').trim():'';
-      humanNoticeEl.textContent='已转交人工客服，'+(sla?('预计 '+sla+'回复您'):'坐席会尽快回复您');
-      lastNoticeStatus='pending';
+      setHumanNotice('已转交人工客服，'+(sla?('预计 '+sla+'回复您'):'坐席会尽快回复您'),'pending');
       activeHuman={id:d.human_queue_id||0,status:'pending'};
       startHumanPoll();
-      $('chat-body').scrollTop=1e6;
     }
-  }catch(e){ t.remove(); bubble('bot','请求失败：'+e.message); }
-  finally{ $('chat-send').disabled=false; }
+  }catch(e){ t.remove(); if(tid===currentThread) bubble('bot','请求失败：'+e.message); }
+  finally{ if(tid===currentThread) $('chat-send').disabled=false; }
 }
 $('chat-send').onclick=sendUser;
 
@@ -1151,7 +1179,7 @@ function renderHumanTable(){
   const rows=humanItems.slice(start, start+HUMAN_PAGE_SIZE);
   renderTable('human-rows', rows.map(i=>`<tr>
     <td class="mono">#${i.id}</td><td>${esc(plain(HUMAN_CODE_LABELS[i.reason_code]||i.reason||i.reason_code||'—'))}</td><td>${esc(i.category||'—')}</td>
-    <td>${pill(HUMAN_STATUS[i.status]||i.status,toneByStatus(i.status))}${i.overdue?' '+pill('超时','red'):''}</td>
+    <td>${pill(HUMAN_STATUS[i.status]||i.status,toneByStatus(i.status))}${i.overdue?' '+pill('超时','red'):''}${i.supplement_count?' '+pill('客户补充 '+i.supplement_count+' 条','blue'):''}</td>
     <td>${i.wait_minutes!=null?fmt(i.wait_minutes,0)+' 分钟':'—'}</td>
     <td><button class="iconbtn sm" onclick="selectQueue(${i.id})">处置</button></td></tr>`),'人工队列为空');
   $('human-pager').innerHTML = total
@@ -1198,11 +1226,18 @@ function renderQueuePanel(it){
   const hint=it.status==='resolved'?'该工单已结单，最终回复已回流为反馈与难例资产。'
     :it.status==='rerun_resolved'?'坐席退回后智能客服已重跑并给出可用回复，回复已回填到用户对话，无需人工再处理。'
     :'操作成功后状态与回流结果会就地刷新。';
+  const sups=Array.isArray(it.supplements)?it.supplements:[];
+  const msgs=[{label:'客户首次诉求',content:plain(it.query||it.content||'—'),created_at:it.created_at||''}]
+    .concat(sups.map(s=>({label:'客户补充 #'+s.seq,content:plain(s.content),created_at:s.created_at||''})));
+  const msgHtml=`<div class="msglist">${msgs.map(m=>
+    `<div class="msgitem"><div class="msgmeta"><span>${esc(m.label)}</span><span>${esc(String(m.created_at).replace('T',' ').slice(0,19))}</span></div><div>${esc(m.content)}</div></div>`
+  ).join('')}</div>`;
   $('human-panel').innerHTML=`
     <div class="kv" style="margin-bottom:12px">${kvRows({
       '原因':HUMAN_CODE_LABELS[it.reason_code]||it.reason||it.reason_code,'分类':it.category,'置信度':it.confidence,
       '客户描述':plain(it.content||it.query),'坐席':it.assignee||'未分配','状态':stLabel
     })}</div>
+    <div class="field"><label>客户消息记录（共 ${msgs.length} 条，含接管期间全部补充）</label>${msgHtml}</div>
     ${it.status==='resolved'?`<div class="field"><label>已回填的最终回复</label><div class="draft">${esc(plain(it.resolution))}</div></div>`:''}
     ${it.status==='rerun_resolved'?`<div class="field"><label>智能客服重跑后的回复</label><div class="draft">${esc(plain(it.resolution))}</div></div>`:''}
     <div class="field"><label>坐席名</label><input id="q-assignee" value="${esc(it.assignee||'agent-01')}" ${closed?'disabled':''}></div>
@@ -1706,6 +1741,9 @@ async function boot(){
     await enterConsole(await r.json());
   }catch(e){ forceLogin(false); }
 }
+fetch('/build',{credentials:'same-origin'}).then(r=>r.json()).then(d=>{
+  const el=$('build-tag'); if(el) el.textContent='构建 '+String(d.build||'');
+}).catch(()=>{});
 boot();
 </script>
 </body>

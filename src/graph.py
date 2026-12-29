@@ -90,6 +90,10 @@ def route_after_review(state: dict) -> str:
     spec = EXPERTS.get(state.get("assigned_expert") or "general")
 
     if state.get("need_human"):
+        from .nodes import is_policy_risk
+        if is_policy_risk(state):
+            # 合规风险不是"写得不够好"，重写只会继续生成承诺话术，直接转人工
+            return "escalate"
         fixable = bool(state.get("kb_hits")) and \
             state.get("confidence", 0.0) >= settings.confidence_threshold
         can_retry = state.get("review_round", 0) <= settings.max_review_round
@@ -379,12 +383,14 @@ def run_ticket(
         takeover = active_by_thread(sid)
         if takeover:
             append_customer_supplement(int(takeover["id"]), content)
+            from .db import query_customer
             return TicketOut(
                 ticket_id=ticket_id,
                 need_human=True,
                 session_mode="human_takeover",
                 customer_reply="当前由人工客服为您服务，您的补充已同步给坐席。",
                 human_queue_id=int(takeover["id"]),
+                customer_info=query_customer(customer_id) if customer_id else None,
                 identity_verified=identity_verified,
                 conversation=[ConversationTurn(**t) for t in convo],
             )

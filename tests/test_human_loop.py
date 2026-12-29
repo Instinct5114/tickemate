@@ -329,8 +329,9 @@ def test_enqueue_reuses_active_ticket_and_updates_query(tmp_db):
     assert q1 == q2
     assert hl.queue_stats()["total"] == 1
     item = hl.get_queue_item(q1)
-    assert item["query"] == "补充：订单 A1002 显示派送失败"
-    assert [e["action"] for e in item["events"]] == ["enqueue", "note"]
+    assert item["query"] == "我的快递丢了"
+    assert [s["content"] for s in item["supplements"]] == ["补充：订单 A1002 显示派送失败"]
+    assert [e["action"] for e in item["events"]] == ["enqueue", "note", "customer_supplement"]
 
     # 结单后再转人工属于新问题，允许新建工单
     hl.resolve(q1, "已协助登记补发", "坐席A", to_hard_case=False)

@@ -39,7 +39,7 @@ class ConversationTurn(BaseModel):
 class TicketIn(BaseModel):
     """一次工单处理请求的入参。"""
     ticket_id: str = Field(..., description="工单号，形如 T-021")
-    content: str = Field(..., min_length=2, description="客户原始描述")
+    content: str = Field(..., min_length=1, description="客户原始描述（允许单字，如「哎」）")
     customer_id: Optional[str] = Field(None, description="客户号，形如 C001")
     order_id: Optional[str] = Field(None, description="订单号，形如 A1001")
     thread_id: Optional[str] = Field(None, description="会话 ID，相同值即为同一会话（多轮）")

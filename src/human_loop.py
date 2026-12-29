@@ -207,7 +207,7 @@ def enqueue(
         # 版本归因会错记到上一轮快照上，统计整体失真。
         if ticket_id:
             active = conn.execute(
-                "SELECT id, decision_id FROM human_queue WHERE ticket_id=?"
+                "SELECT id, decision_id, query FROM human_queue WHERE ticket_id=?"
                 " AND status IN ('pending','claimed','returned') ORDER BY id DESC LIMIT 1",
                 (ticket_id,),
             ).fetchone()
@@ -222,10 +222,12 @@ def enqueue(
                     ).fetchone()
                     if occupied:
                         new_did = None
-                sets = ["query=?", "category=?", "reason_code=?", "reason=?",
+                # 保留 query 作为「客户首次诉求」，后续追加进入 supplements 时间线，
+                # 否则坐席只能看到最新一条、原始诉求会被覆盖丢失。
+                sets = ["category=?", "reason_code=?", "reason=?",
                         "evidence=?", "ai_draft=?", "sla_minutes=?",
                         "updated_at=CURRENT_TIMESTAMP"]
-                params: list = [query, category, code, reason or label,
+                params: list = [category, code, reason or label,
                                 evidence, ai_draft, sla]
                 if new_did:
                     sets.insert(0, "decision_id=?")
@@ -235,7 +237,11 @@ def enqueue(
                     f"UPDATE human_queue SET {', '.join(sets)} WHERE id=?", params
                 )
                 _log_event(cur=conn.cursor(), queue_id=qid, action="note", actor="system",
-                           detail="用户追加描述，已更新工单内容与决策关联")
+                           detail="已更新工单分类与决策关联")
+                if query and query != (active["query"] or ""):
+                    _log_event(cur=conn.cursor(), queue_id=qid,
+                               action="customer_supplement", actor="customer",
+                               detail=query[:2000])
                 return qid
         cur = conn.execute(
             "INSERT INTO human_queue(decision_id, ticket_id, query, category, reason_code,"
@@ -320,6 +326,17 @@ def append_human_reply_to_memory(thread_id: str, resolution: str,
         log("warning", "人工回复写回多轮记忆失败", error=str(e))
 
 
+def _supplements_from_events(events: list[dict]) -> list[dict]:
+    """从审计流水还原客户补充消息（按时间顺序，带序号）。"""
+    return [
+        {"seq": i, "content": str(e.get("detail") or ""),
+         "created_at": str(e.get("created_at") or "")}
+        for i, e in enumerate(
+            (x for x in events if x.get("action") == "customer_supplement"), 1
+        )
+    ]
+
+
 def get_queue_item(queue_id: int) -> dict | None:
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM human_queue WHERE id=?", (queue_id,)).fetchone()
@@ -331,6 +348,7 @@ def get_queue_item(queue_id: int) -> dict | None:
         ).fetchall()
     item = _sla_fields(dict(row))
     item["events"] = [dict(e) for e in events]
+    item["supplements"] = _supplements_from_events(item["events"])
     return item
 
 
@@ -351,7 +369,16 @@ def list_queue(status: Optional[str] = None, assignee: Optional[str] = None,
         rows = conn.execute(
             f"SELECT * FROM human_queue {where} ORDER BY id DESC LIMIT ?", params
         ).fetchall()
+        counts = {
+            int(r["queue_id"]): int(r["n"])
+            for r in conn.execute(
+                "SELECT queue_id, COUNT(*) AS n FROM human_events"
+                " WHERE action='customer_supplement' GROUP BY queue_id"
+            ).fetchall()
+        }
     items = [_sla_fields(dict(r)) for r in rows]
+    for item in items:
+        item["supplement_count"] = counts.get(int(item["id"]), 0)
     if overdue is not None:
         items = [i for i in items if i["overdue"] is overdue]
     return items

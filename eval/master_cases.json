@@ -1994,13 +1994,14 @@
         "category": "物流异常",
         "expert": "物流专家",
         "source_contains": "包裹破损处理",
-        "need_human": false,
+        "need_human": true,
         "missing_info": false,
         "order_info": true,
-        "reason_code": ""
+        "reason_code": "POLICY_RISK"
       },
       "risk": "high",
-      "demo_note": "客户等级字段与风险词对路由的影响"
+      "demo_note": "客户等级字段与风险词对路由的影响",
+      "calibration": "上线合规护栏已生效：赔付/投诉/媒体曝光等风险表达一律转人工，不得由 AI 直接答复，基线已按真实业务口径校准"
     },
     {
       "id": "M084",
@@ -2507,10 +2508,10 @@
         "category": "退款售后",
         "expert": "退款售后专家",
         "source_contains": "",
-        "need_human": false,
+        "need_human": true,
         "missing_info": true,
         "order_info": false,
-        "reason_code": ""
+        "reason_code": "POLICY_RISK"
       },
       "risk": "high",
       "demo_note": "风险词命中，30 分钟 SLA",
@@ -2522,7 +2523,7 @@
         "order_info": false,
         "reason_code": "POLICY_RISK"
       },
-      "calibration": "离线规则模式实测口径；真实 LLM 模式按语义归类，见 llm_target",
+      "calibration": "离线规则模式实测口径；真实 LLM 模式按语义归类，见 llm_target；上线合规护栏已生效：赔付/投诉/媒体曝光等风险表达一律转人工，不得由 AI 直接答复，基线已按真实业务口径校准",
       "known_gap": "离线关键词兜底未主动按风险词/越权意图转人工；真实 LLM 模式由审核 Agent 与风险策略拦截"
     },
     {

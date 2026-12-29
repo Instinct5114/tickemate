@@ -112,7 +112,9 @@ def test_enqueue_reuse_updates_decision_id():
     assert q1 == q2
     item = get_queue_item(q2)
     assert item["decision_id"] == d2.decision_id
-    assert item["query"] == "第二次"
+    # 首次诉求保留，后续内容进入 supplements 时间线，坐席能看到全部消息
+    assert item["query"] == "第一次"
+    assert [s["content"] for s in item["supplements"]] == ["第二次"]
 
 
 def test_kb_fingerprint_tracks_body_hash():
@@ -122,3 +124,53 @@ def test_kb_fingerprint_tracks_body_hash():
     fp2 = _kb_fingerprint({"kb_hits": [{**hit, "text": "签收后 72 小时内可申请核查"}]})
     assert fp1 != fp2
     assert reply_similarity("您好，关于退款我们已收到", "您好，关于退款我们已收到") == 1.0
+
+
+def test_policy_risk_complaint_always_escalates_with_unified_reply():
+    """「我要投诉你们」即使知识库有命中也必须转人工，且对客只发统一交接话术。"""
+    from src.nodes import POLICY_RISK_ISSUE, _rule_selfcheck, is_policy_risk
+
+    assert is_policy_risk({"raw_text": "我要投诉你们"})
+    need, issues = _rule_selfcheck({"raw_text": "我要投诉你们",
+                                    "draft_reply": "抱歉让您闹心",
+                                    "kb_hits": [{"source": "a", "score": 0.9}],
+                                    "confidence": 0.95})
+    assert need and POLICY_RISK_ISSUE in issues
+
+    tid = _tid("RISK")
+    out = run_ticket(tid, "我要投诉你们", customer_id="C002", order_id="A1002")
+    assert out.need_human is True
+    assert out.handoff is not None and out.handoff.reason_code == "POLICY_RISK"
+    assert "已转交人工客服" in out.customer_reply
+    assert "30 分钟内主动联系您处理" in out.customer_reply
+    assert "confidence=" not in out.customer_reply
+    assert "方便说下" not in out.customer_reply
+
+
+def test_takeover_all_customer_supplements_visible_in_order():
+    """人工接管期间连发多条，坐席处置面板应拿到首条诉求 + 全部补充，顺序不乱。"""
+    tid = _tid("SUP")
+    run_ticket(tid, "我要投诉，必须赔我 500 元", customer_id="C002", order_id="A1002")
+    for msg in ("补充一：我是本人签收", "补充二：快递员放驿站了", "补充三：请尽快核查"):
+        d = run_ticket(tid, msg, customer_id="C002", order_id="A1002")
+        assert d.session_mode == "human_takeover"
+    q = client.get("/human/queue?limit=500").json()["items"]
+    mine = [i for i in q if i["ticket_id"] == tid]
+    assert len(mine) == 1
+    item = get_queue_item(mine[0]["id"])
+    assert item["query"] == "我要投诉，必须赔我 500 元"
+    assert [s["content"] for s in item["supplements"]] == [
+        "补充一：我是本人签收", "补充二：快递员放驿站了", "补充三：请尽快核查",
+    ]
+    assert mine[0]["supplement_count"] == 3
+
+
+def test_build_header_is_ascii_and_public_endpoint():
+    """构建标识作为 HTTP 头须为 ASCII，并可通过 /build 核对版本。"""
+    r = client.get("/")
+    assert r.status_code == 200
+    assert "Cache-Control" in r.headers and "no-store" in r.headers["Cache-Control"]
+    assert r.headers["X-Tickemate-Build"].isascii()
+    b = client.get("/build")
+    assert b.status_code == 200
+    assert b.json()["build"] == r.headers["X-Tickemate-Build"]
