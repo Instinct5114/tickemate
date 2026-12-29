@@ -215,6 +215,39 @@ def test_human_api_end_to_end(tmp_db):
         assert client.get("/human/queue", params={"status": "bad"}).status_code == 400
 
 
+def test_human_api_accepts_json_body(tmp_db):
+    """前端以 JSON 请求体调用处置动作，必须与 query 参数同样可用（不能 422）。"""
+    from fastapi.testclient import TestClient
+    from src.api import app
+    from src.human_loop import enqueue
+
+    qid = enqueue(0, "T-JSON-1", "退款多久到账", "退款售后", "LOW_CONFIDENCE")
+    qid2 = enqueue(0, "T-JSON-2", "快递没更新", "物流异常", "LOW_CONFIDENCE")
+
+    with TestClient(app) as client:
+        r = client.post(f"/human/queue/{qid}/claim", json={"assignee": "agent-01"})
+        assert r.status_code == 200, r.text
+        assert r.json()["item"]["status"] == "claimed"
+
+        r = client.post(f"/human/queue/{qid}/resolve",
+                        json={"resolution": "已核实，1-3 个工作日到账。", "actor": "agent-01"})
+        assert r.status_code == 200, r.text
+        assert r.json()["item"]["status"] == "resolved"
+
+        r = client.post(f"/human/queue/{qid2}/return",
+                        json={"actor": "agent-01", "reason": "需重新检索"})
+        assert r.status_code == 200, r.text
+        assert r.json()["item"]["status"] == "returned"
+
+        # 退回后可再次接单
+        r = client.post(f"/human/queue/{qid2}/claim", json={"assignee": "agent-02"})
+        assert r.status_code == 200 and r.json()["item"]["assignee"] == "agent-02"
+
+        # 参数为空是业务 400，不是协议 422
+        r = client.post(f"/human/queue/{qid2}/claim", json={"assignee": " "})
+        assert r.status_code == 400
+
+
 def test_escalate_node_produces_structured_handoff():
     from src.nodes import escalate_node
 

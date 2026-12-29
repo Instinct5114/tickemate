@@ -193,3 +193,14 @@ class HealthOut(BaseModel):
     gateway: dict = Field(default_factory=dict,
                           description="网关/mTLS 实况：trusted_gateway/mtls_required/"
                           "client_cert_present/client_cert_subject_hash（仅指纹）")
+
+
+class HumanActionIn(BaseModel):
+    """人工队列处置动作的 JSON 请求体（与 query 参数二选一，二者都兼容）。"""
+    assignee: Optional[str] = None
+    actor: Optional[str] = None
+    note: Optional[str] = None
+    resolution: Optional[str] = None
+    reason: Optional[str] = None
+    adopted: Optional[bool] = None
+    to_hard_case: Optional[bool] = None

@@ -44,9 +44,13 @@ def test_generated_secret_persists_and_is_decoupled_from_api_keys(ring, monkeypa
     assert session_keys.info()["active_kid"] == info["active_kid"]
     assert session_mod.verify_session(token) is not None
 
-    # 落盘文件 0600，且重启（reset 重读）后 kid 不变
-    mode = oct((settings.session_key_file and __import__("os").stat(settings.session_key_file).st_mode) & 0o777)
-    assert mode == "0o600"
+    # 落盘文件存在；POSIX 下校验 0600，Windows 不支持 chmod 权限位不做断言
+    # 且重启（reset 重读）后 kid 不变
+    import os
+    key_file = settings.session_key_file
+    assert key_file and os.path.exists(key_file)
+    if os.name == "posix":
+        assert oct(os.stat(key_file).st_mode & 0o777) == "0o600"
     session_keys.reset()
     assert session_keys.info()["active_kid"] == info["active_kid"]
 

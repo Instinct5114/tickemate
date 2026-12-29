@@ -39,7 +39,8 @@ from .logging_conf import fallback_counts, log, read_trace, setup_logging
 from .metrics import inc as metric_inc, render as render_metrics
 from .pii import mask_pii
 from .rag import get_kb, load_kb_chunks_managed, rebuild_index
-from .schema import ExperimentIn, HealthOut, PromptVersionIn, TicketIn, TicketOut
+from .schema import (ExperimentIn, HealthOut, HumanActionIn, PromptVersionIn,
+                     TicketIn, TicketOut)
 from .security import (auth_info, client_ip_hash, guard, limiter_info,
                        validate_auth_config)
 from . import secret_provider, session_keys, session_state
@@ -580,9 +581,22 @@ def human_queue_detail(queue_id: int) -> dict:
     return item
 
 
+def _body_value(query_value, body: Optional[HumanActionIn], field: str, default=""):
+    """同时兼容 query 参数与 JSON 请求体：query 显式给了就优先，否则取 body。"""
+    if query_value not in (None, ""):
+        return query_value
+    if body is not None:
+        value = getattr(body, field, None)
+        if value is not None:
+            return value
+    return default
+
+
 @app.post("/human/queue/{queue_id}/claim")
-def human_claim(queue_id: int, assignee: str, _=Depends(guard)) -> dict:
+def human_claim(queue_id: int, assignee: str = "",
+                body: Optional[HumanActionIn] = None, _=Depends(guard)) -> dict:
     """坐席接单：pending/returned → claimed。"""
+    assignee = _body_value(assignee, body, "assignee", "")
     try:
         return {"ok": True, "item": claim(queue_id, assignee)}
     except KeyError as e:
@@ -592,8 +606,11 @@ def human_claim(queue_id: int, assignee: str, _=Depends(guard)) -> dict:
 
 
 @app.post("/human/queue/{queue_id}/note")
-def human_note(queue_id: int, note: str, actor: str = "", _=Depends(guard)) -> dict:
+def human_note(queue_id: int, note: str = "", actor: str = "",
+               body: Optional[HumanActionIn] = None, _=Depends(guard)) -> dict:
     """追加处置备注，不改变工单状态。"""
+    note = _body_value(note, body, "note", "")
+    actor = _body_value(actor, body, "actor", "")
     try:
         return {"ok": True, "item": add_note(queue_id, mask_pii(note), actor)}
     except KeyError as e:
@@ -603,10 +620,17 @@ def human_note(queue_id: int, note: str, actor: str = "", _=Depends(guard)) -> d
 
 
 @app.post("/human/queue/{queue_id}/resolve")
-def human_resolve(queue_id: int, resolution: str, actor: str = "",
+def human_resolve(queue_id: int, resolution: str = "", actor: str = "",
                   adopted: bool = True, to_hard_case: bool = True,
-                  _=Depends(guard)) -> dict:
+                  body: Optional[HumanActionIn] = None, _=Depends(guard)) -> dict:
     """结单并自动回流：写反馈、算改写幅度、按规则沉淀难例，无需再手工调 /feedback。"""
+    resolution = _body_value(resolution, body, "resolution", "")
+    actor = _body_value(actor, body, "actor", "")
+    if body is not None:
+        if body.adopted is not None:
+            adopted = body.adopted
+        if body.to_hard_case is not None:
+            to_hard_case = body.to_hard_case
     try:
         return {"ok": True, "item": resolve(queue_id, mask_pii(resolution), actor,
                                             adopted, to_hard_case)}
@@ -618,8 +642,10 @@ def human_resolve(queue_id: int, resolution: str, actor: str = "",
 
 @app.post("/human/queue/{queue_id}/return")
 def human_return(queue_id: int, actor: str = "", reason: str = "",
-                 _=Depends(guard)) -> dict:
+                 body: Optional[HumanActionIn] = None, _=Depends(guard)) -> dict:
     """退回待重跑（不自动重跑，避免无人兜底时无限循环）。"""
+    actor = _body_value(actor, body, "actor", "")
+    reason = _body_value(reason, body, "reason", "")
     try:
         return {"ok": True, "item": return_to_ai(queue_id, actor, reason)}
     except KeyError as e:
