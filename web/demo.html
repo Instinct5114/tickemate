@@ -954,10 +954,13 @@ function renderWorkbench(d){
   if(d.need_human&&d.handoff){
     $('handoff-sec').style.display='block';
     const h=d.handoff;
-    $('handoff').textContent = typeof h==='string' ? plain(h) : Object.entries({
-      '工单号':h.ticket_id,'分类':h.category,'转人工原因':h.reason,'置信度':h.confidence,
-      '开场话术':h.suggested_opening,'建议动作':h.suggested_action
-    }).filter(([,v])=>v).map(([k,v])=>k+'：'+plain(v)).join('\n');
+    $('handoff').textContent = typeof h==='string' ? plain(h) : [
+      '转人工原因：'+plain(h.reason||''),
+      '原因码：'+plain(h.reason_code||'UNKNOWN'),
+      '响应时限：'+plain(h.sla||''),
+      '判定依据：'+plain(h.evidence||''),
+      '对客开场话术：'+plain(h.customer_message||h.suggested_opening||'')
+    ].filter(x=>!x.endsWith('：')).join('\n');
   } else $('handoff-sec').style.display='none';
   $('kb').innerHTML=(d.kb_hits||[]).map(h=>{
     const text=plain(h.text||''), long=text.length>160;
@@ -984,13 +987,8 @@ function renderWorkbench(d){
 }
 
 /* ---------------- 用户门户 ---------------- */
-const USER_ORDERS={
-  C001:[{id:'A1001',s:'已签收'},{id:'A1023',s:'已签收'}],
-  C002:[{id:'A1002',s:'运输中'},{id:'A1004',s:'已发货'},{id:'A1018',s:'已退货'},{id:'A1031',s:'派送失败'}],
-  C003:[{id:'A1003',s:'异常'},{id:'A1020',s:'拦截中'},{id:'A1030',s:'运输中'},{id:'A1041',s:'已发货'}]
-};
-let convHistory=[], currentThread='', userTurn=0;
-let activeHuman=null, humanPollTimer=null, humanNoticeEl=null, lastShownReply='';
+let convHistory=[], currentThread='', userTurn=0, identityShown=false;
+let activeHuman=null, humanPollTimer=null, humanNoticeEl=null, lastShownReply='', lastNoticeStatus='';
 function stopHumanPoll(){
   if(humanPollTimer){ clearInterval(humanPollTimer); humanPollTimer=null; }
 }
@@ -1006,26 +1004,33 @@ async function pollHumanReply(){
     const it=r&&r.item;
     if(!it) return;
     activeHuman=it;
-    if(humanNoticeEl){
-      const tips={pending:'已转交人工客服，正在等待坐席接单',
-        claimed:'人工客服'+(it.assignee?(' '+it.assignee):'')+' 已接单，正在为您处理',
+    // 只在状态真正变化时更新提示，避免轮询抹掉"补充已同步给坐席"这类即时反馈
+    if(humanNoticeEl&&it.status!==lastNoticeStatus){
+      lastNoticeStatus=it.status;
+      const tips={pending:'当前由人工客服为您服务，正在等待坐席接单',
+        claimed:'当前由人工客服为您服务，'+(it.assignee?('坐席 '+it.assignee+' 正在为您处理'):'正在为您处理'),
         returned:'工单已退回重新核查，处理完成后会在这里回复您',
         rerun_resolved:'智能客服已重新核实并回复',
-        resolved:'人工客服已回复'};
+        resolved:'人工客服已回复，如有其他问题可继续咨询'};
       humanNoticeEl.textContent=tips[it.status]||humanNoticeEl.textContent;
     }
     const key=it.id+':'+(it.resolved_at||'')+':'+(it.resolution||'');
     if(it.status==='resolved'&&it.resolution&&lastShownReply!==key){
       lastShownReply=key;
       bubble('agent', it.resolution, humanReplyLabel(it));
-      convHistory.push({role:'assistant',content:plain(it.resolution)});
+      // 人工回复带 speaker=human 写进多轮历史：下一轮 AI 知道人工说过什么
+      convHistory.push({role:'assistant',content:plain(it.resolution),speaker:'human'});
+      if(humanNoticeEl) humanNoticeEl.textContent='人工客服已回复，如有其他问题可继续咨询';
+      activeHuman=null;
       stopHumanPoll();
     }
     // 坐席退回后 AI 重跑已解决：以智能客服身份下发新回复，不留人工回复气泡
     if(it.status==='rerun_resolved'&&it.resolution&&lastShownReply!==key){
       lastShownReply=key;
       bubble('bot', it.resolution, '智能客服（重新核实）');
-      convHistory.push({role:'assistant',content:plain(it.resolution)});
+      convHistory.push({role:'assistant',content:plain(it.resolution),speaker:'ai'});
+      if(humanNoticeEl) humanNoticeEl.textContent='智能客服已重新核实并回复';
+      activeHuman=null;
       stopHumanPoll();
     }
   }catch(e){ /* 轮询失败不打断对话 */ }
@@ -1035,13 +1040,19 @@ function startHumanPoll(){
   pollHumanReply();
   humanPollTimer=setInterval(pollHumanReply, 6000);
 }
-function onUserChange(){
+async function onUserChange(){
   const cid=$('login-user').value;
-  $('login-order').innerHTML=(USER_ORDERS[cid]||[]).map(o=>`<option value="${o.id}">${o.id} · ${o.s}</option>`).join('');
+  try{
+    const r=await api('/customers/'+encodeURIComponent(cid)+'/orders');
+    const orders=r.orders||[];
+    $('login-order').innerHTML=orders.map(o=>
+      `<option value="${esc(o.order_id)}">${esc(o.order_id)} · ${esc(o.status)}</option>`
+    ).join('') || '<option value="">该客户暂无订单</option>';
+  }catch(e){ $('login-order').innerHTML='<option value="">订单加载失败</option>'; }
 }
 function resetConversation(){
   stopHumanPoll();
-  activeHuman=null; humanNoticeEl=null; lastShownReply='';
+  activeHuman=null; humanNoticeEl=null; lastShownReply=''; lastNoticeStatus=''; identityShown=false;
   convHistory=[]; currentThread='U-'+$('login-user').value+'-'+String(Date.now()).slice(-6);
   $('chat-body').innerHTML='<div class="bubble bot">您好，我是智能客服小 T，请问有什么可以帮您？</div>';
 }
@@ -1062,23 +1073,40 @@ async function sendUser(){
   const myTurn=++userTurn; bubble('me',text); const t=typingBubble();
   try{
     const d=await post('/tickets/process',{ticket_id:currentThread,thread_id:currentThread,content:text,
-      customer_id:$('login-user').value,order_id:$('login-order').value,history:convHistory});
-    if(myTurn!==userTurn) return;
+      customer_id:$('login-user').value,order_id:$('login-order').value||null,history:convHistory});
     t.remove();
-    if(Array.isArray(d.conversation)&&d.conversation.length) convHistory=d.conversation.map(x=>({role:x.role,content:x.content}));
-    if(d.customer_info||d.order_info){
+    if(myTurn!==userTurn) return;
+    if(Array.isArray(d.conversation)&&d.conversation.length)
+      convHistory=d.conversation.map(x=>({role:x.role,content:x.content,speaker:x.speaker||'ai'}));
+    if(!identityShown&&(d.customer_info||d.order_info)){
+      identityShown=true;
       const bits=[]; if(d.customer_info) bits.push(d.customer_info.level+'会员');
       if(d.order_info) bits.push('订单'+d.order_info.order_id+'（'+d.order_info.status+'）');
       const n=document.createElement('div'); n.className='notice'; n.textContent='已识别：'+bits.join(' · ');
       $('chat-body').appendChild(n); $('chat-body').scrollTop=1e6;
     }
-    bubble('bot',d.draft_reply||'已收到您的问题，正在核实。');
+    // 人工接管中：AI 不插话，只把客户补充同步给坐席并继续轮询人工回复
+    if(d.session_mode==='human_takeover'){
+      if(!humanNoticeEl||!document.body.contains(humanNoticeEl)){
+        humanNoticeEl=document.createElement('div'); humanNoticeEl.className='notice';
+        $('chat-body').appendChild(humanNoticeEl);
+      }
+      humanNoticeEl.textContent='当前由人工客服为您服务，您的补充已同步给坐席';
+      lastNoticeStatus='pending';
+      activeHuman={id:d.human_queue_id||0,status:'pending'};
+      startHumanPoll();
+      $('chat-body').scrollTop=1e6;
+      return;
+    }
+    bubble('bot',d.customer_reply||d.draft_reply||'已收到您的问题，正在核实。');
     if(d.need_human){
       if(!humanNoticeEl||!document.body.contains(humanNoticeEl)){
         humanNoticeEl=document.createElement('div'); humanNoticeEl.className='notice';
-        humanNoticeEl.textContent='已转交人工客服，工作时间内 2 小时内回复您';
         $('chat-body').appendChild(humanNoticeEl);
       }
+      const sla=(d.handoff&&d.handoff.sla)?String(d.handoff.sla).replace('响应','').trim():'';
+      humanNoticeEl.textContent='已转交人工客服，'+(sla?('预计 '+sla+'回复您'):'坐席会尽快回复您');
+      lastNoticeStatus='pending';
       activeHuman={id:d.human_queue_id||0,status:'pending'};
       startHumanPoll();
       $('chat-body').scrollTop=1e6;

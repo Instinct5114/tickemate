@@ -97,13 +97,16 @@ def classify_handoff(state: dict) -> dict:
     evidence_lines: list[str] = []
 
     code = ""
-    if any("身份核验" in str(m) for m in missing) or \
+    if state.get("identity_error") or \
+       any("身份核验" in str(m) for m in missing) or \
        any("身份核验" in str(i) for i in issues):
         code = "IDENTITY_UNVERIFIED"
-        evidence_lines.append("合规前置：身份核验未完成")
-    elif any(k in str(state.get("raw_text", "")) for k in ("保证赔", "必须赔", "赔偿", "投诉", "曝光")):
+        evidence_lines.append(str(state.get("identity_error") or "合规前置：身份核验未完成"))
+    elif any(k in str(state.get("raw_text", "")) for k in
+             ("保证赔", "必须赔", "赔偿", "索赔", "投诉", "曝光", "举报",
+              "监管", "起诉", "律师", "媒体", "消协")):
         code = "POLICY_RISK"
-        evidence_lines.append("涉及赔付/投诉承诺，按岗位规范不得自行承诺")
+        evidence_lines.append("涉及赔付/投诉/监管风险承诺，按岗位规范不得自行承诺")
     elif not hits:
         code = "NO_KB_HIT"
         evidence_lines.append("知识库命中 0 条")
@@ -199,23 +202,40 @@ def enqueue(
             if exists:
                 return int(exists["id"])
         # 同一会话/工单被多次转人工（例如用户补充描述后再次触发）时，
-        # 复用未结工单并刷新描述，而不是不断新建待办把队列塞满。
+        # 复用未结工单并刷新描述与 decision_id，而不是不断新建待办把队列塞满。
+        # decision_id 必须跟着最新决策走：否则结单回流时反馈/改写幅度/难例池/
+        # 版本归因会错记到上一轮快照上，统计整体失真。
         if ticket_id:
             active = conn.execute(
-                "SELECT id FROM human_queue WHERE ticket_id=?"
+                "SELECT id, decision_id FROM human_queue WHERE ticket_id=?"
                 " AND status IN ('pending','claimed','returned') ORDER BY id DESC LIMIT 1",
                 (ticket_id,),
             ).fetchone()
             if active:
                 qid = int(active["id"])
+                new_did = decision_id if (decision_id and decision_id > 0) else None
+                if new_did and new_did != int(active["decision_id"] or 0):
+                    # decision_id 有唯一索引，不能撞到别的工单
+                    occupied = conn.execute(
+                        "SELECT id FROM human_queue WHERE decision_id=? AND id<>?",
+                        (new_did, qid),
+                    ).fetchone()
+                    if occupied:
+                        new_did = None
+                sets = ["query=?", "category=?", "reason_code=?", "reason=?",
+                        "evidence=?", "ai_draft=?", "sla_minutes=?",
+                        "updated_at=CURRENT_TIMESTAMP"]
+                params: list = [query, category, code, reason or label,
+                                evidence, ai_draft, sla]
+                if new_did:
+                    sets.insert(0, "decision_id=?")
+                    params.insert(0, new_did)
+                params.append(qid)
                 conn.execute(
-                    "UPDATE human_queue SET query=?, category=?, reason_code=?, reason=?,"
-                    " evidence=?, ai_draft=?, sla_minutes=?, updated_at=CURRENT_TIMESTAMP"
-                    " WHERE id=?",
-                    (query, category, code, reason or label, evidence, ai_draft, sla, qid),
+                    f"UPDATE human_queue SET {', '.join(sets)} WHERE id=?", params
                 )
                 _log_event(cur=conn.cursor(), queue_id=qid, action="note", actor="system",
-                           detail="用户追加描述，已更新工单内容")
+                           detail="用户追加描述，已更新工单内容与决策关联")
                 return qid
         cur = conn.execute(
             "INSERT INTO human_queue(decision_id, ticket_id, query, category, reason_code,"
@@ -238,6 +258,66 @@ def latest_by_ticket(ticket_id: str) -> dict | None:
             (ticket_id,),
         ).fetchone()
     return get_queue_item(int(row["id"])) if row else None
+
+
+def active_by_thread(thread_id: str) -> dict | None:
+    """取该会话当前「人工接管中」的工单。
+
+    只有 pending/claimed/returned 算接管中；resolved（人工已回复）和
+    rerun_resolved（AI 重跑已解决）都表示接管已结束，用户可以重新和 AI 对话。
+    """
+    if not thread_id:
+        return None
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT id FROM human_queue WHERE ticket_id=?"
+            " AND status IN ('pending','claimed','returned') ORDER BY id DESC LIMIT 1",
+            (thread_id,),
+        ).fetchone()
+    return get_queue_item(int(row["id"])) if row else None
+
+
+def append_customer_supplement(queue_id: int, text: str) -> None:
+    """接管期间客户补充的信息：同步给坐席，不触发 AI 再生成草稿。"""
+    content = (text or "").strip()
+    if not content:
+        return
+    with get_conn() as conn:
+        row = conn.execute("SELECT note FROM human_queue WHERE id=?", (queue_id,)).fetchone()
+        if not row:
+            return
+        note = (row["note"] or "")
+        note = (note + "\n" if note else "") + "客户补充：" + content
+        conn.execute(
+            "UPDATE human_queue SET note=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (note, queue_id),
+        )
+        _log_event(conn, queue_id, "customer_supplement", "customer", content[:200])
+
+
+def append_human_reply_to_memory(thread_id: str, resolution: str,
+                                 ticket_id: str = "") -> None:
+    """把人工最终回复写回服务端多轮记忆，标记 speaker=human。
+
+    没有这一步，下一轮 AI 从 checkpointer 恢复的历史里只有自己的草稿，
+    完全不知道人工说过什么，只能逐字重复自己。写入失败不阻断结单。
+    """
+    sid = thread_id or ticket_id
+    if not sid or not resolution:
+        return
+    try:
+        from .graph import get_graph
+        from .logging_conf import log
+
+        graph = get_graph()
+        config = {"configurable": {"thread_id": sid}}
+        snap = graph.get_state(config)
+        convo = list((snap.values or {}).get("conversation") or []) if snap else []
+        convo.append({"role": "assistant", "content": resolution, "speaker": "human"})
+        graph.update_state(config, {"conversation": convo[-12:]})
+    except Exception as e:  # noqa: BLE001 - 记忆层故障不能让坐席结单失败
+        from .logging_conf import log
+        log("warning", "人工回复写回多轮记忆失败", error=str(e))
 
 
 def get_queue_item(queue_id: int) -> dict | None:
@@ -362,6 +442,8 @@ def resolve(queue_id: int, resolution: str, actor: str = "",
                     " updated_at=CURRENT_TIMESTAMP WHERE id=?",
                     (feedback_id, hard_case_id, queue_id),
                 )
+    # 人工终稿进入服务端会话记忆：用户下一轮追问时 AI 能接住人工的结论
+    append_human_reply_to_memory(row["ticket_id"], resolution.strip())
     return get_queue_item(queue_id)  # type: ignore[return-value]
 
 
@@ -435,15 +517,16 @@ def return_to_ai(queue_id: int, actor: str = "", reason: str = "") -> dict:
 
     if (not result.need_human) and review_ok:
         with get_conn() as conn:
+            reply = result.customer_reply or result.draft_reply
             conn.execute(
                 "UPDATE human_queue SET status='rerun_resolved', resolution=?, ai_draft=?,"
                 " decision_id=?, resolved_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP"
                 " WHERE id=?",
-                (result.draft_reply, result.draft_reply, new_decision_id, queue_id),
+                (reply, result.draft_reply, new_decision_id, queue_id),
             )
             _log_event(
                 conn, queue_id, "rerun_solved", actor,
-                f"退回意见：{reason_text}；智能客服重跑后已解决，回复：{result.draft_reply[:120]}",
+                f"退回意见：{reason_text}；智能客服重跑后已解决，回复：{reply[:120]}",
             )
         return get_queue_item(queue_id)  # type: ignore[return-value]
 

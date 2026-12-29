@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import atexit
 import os
+import re
 from typing import Any
 
 from langgraph.checkpoint.memory import MemorySaver
@@ -40,7 +41,7 @@ from .nodes import (
 )
 from .pii import mask_pii
 from .schema import ConversationTurn, Handoff, KbHit, TicketOut
-from .textfmt import to_plain_text
+from .textfmt import reply_similarity, to_plain_text
 from .state import TicketState
 
 _MAX_HISTORY = 12  # 只带最近 12 轮，避免 prompt 越滚越长
@@ -48,6 +49,18 @@ _MAX_HISTORY = 12  # 只带最近 12 轮，避免 prompt 越滚越长
 # 检索用的历史查询词上限。逐条查，不拼接：拼接会稀释 bigram 重合度，
 # 把本来能命中的条款稀释到阈值以下。取最近 3 条客户发言够覆盖当前话题。
 _MAX_HISTORY_TURNS = 3
+_ACK_TOKENS = ("好的", "好", "谢谢", "感谢", "麻烦了", "辛苦了", "收到",
+               "知道了", "明白了", "嗯", "ok", "OK", "可以", "行")
+
+
+def _is_acknowledgement(text: str) -> bool:
+    """识别"好的/谢谢/好的麻烦了"这类确认或致谢，不当作新咨询。"""
+    s = re.sub(r"[。！!，,~\s呢啦呀吧哈哦]", "", to_plain_text(text))
+    if not s or len(s) > 20:
+        return False
+    for tok in _ACK_TOKENS:
+        s = s.replace(tok, "")
+    return s == ""
 
 
 # ------------------------------------------------------------------ 路由
@@ -237,7 +250,12 @@ def _history_to_summary(history: list[dict]) -> str:
         return ""
     lines = []
     for h in turns[-_MAX_HISTORY:]:
-        who = "客户" if h.get("role") == "user" else "客服"
+        if h.get("role") == "user":
+            who = "客户"
+        elif h.get("speaker") == "human":
+            who = "人工客服"
+        else:
+            who = "智能客服"
         lines.append(f"{who}：{h['content'][:160]}")
     return "「本单历史对话（当前为第 %d 轮）」\n%s" % (
         len(turns) // 2 + 1, "\n".join(lines)
@@ -281,6 +299,21 @@ def run_ticket(
     #    在入口统一做，保证后续所有节点看到的都是脱敏文本。
     content = mask_pii(content)
 
+    # 0.1) 身份归属校验：登录客户只能读取属于自己的订单，防止越权查询
+    identity_verified = True
+    identity_error = ""
+    if customer_id and order_id:
+        from .db import query_order
+        row = query_order(order_id)
+        owner = str((row or {}).get("customer_id") or "").strip().upper()
+        if row and owner != customer_id.strip().upper():
+            order_id = ""
+            identity_verified = False
+            identity_error = "订单与当前登录客户不匹配，已停止读取该订单信息"
+            log("warning", "订单归属校验失败，已拒绝读取", customer_id=customer_id)
+        elif not row:
+            order_id = ""
+
     # 0.5) 灰度/A-B 分流（第⑧项）：按 ab_key（默认 ticket_id）稳定分桶。
     #      刻意不默认用 customer_id：它本身会触发第⑥项"涉及客户数据→standard"，
     #      若拿它当分流键，实验档位覆盖将永远无法生效；需要按客户稳定时显式传 ab_key。
@@ -308,7 +341,14 @@ def run_ticket(
             log("warning", "读取多轮历史失败，按单轮处理", error=str(e))
             prior = []
     prior = [h for h in (prior or []) if isinstance(h, dict) and h.get("content")][-_MAX_HISTORY:]
-    prior = [{"role": h.get("role", "user"), "content": mask_pii(h["content"])} for h in prior]
+    prior = [{
+        "role": h.get("role", "user"),
+        "content": mask_pii(h["content"]),
+        "speaker": "human" if h.get("speaker") == "human" else "ai",
+    } for h in prior]
+    last_reply = next(
+        (h["content"] for h in reversed(prior) if h.get("role") == "assistant"), ""
+    )
     summary = _history_to_summary(prior)
     if rerun_hint:
         hint = rerun_hint.strip()
@@ -326,14 +366,57 @@ def run_ticket(
     ][-_MAX_HISTORY_TURNS:]
 
     # 2) 本轮历史文化：历史 + 当前客户消息（尚未有回复）
-    convo = [{"role": h.get("role", "user"), "content": h["content"]} for h in prior]
+    convo = [{"role": h.get("role", "user"), "content": h["content"],
+              "speaker": h.get("speaker", "ai")} for h in prior]
     convo.append({"role": "user", "content": content})
+
+    # 2.5) 人工接管态：会话已有未结人工工单时，AI 暂停自动答复，
+    #      客户补充只同步给坐席，避免 AI 与人工争抢发言权、重复转人工。
+    #      已结单（resolved）或 AI 重跑已解决（rerun_resolved）不算接管，
+    #      此时用户发言按新咨询正常进入 AI 链路。
+    if persist and auto_enqueue:
+        from .human_loop import active_by_thread, append_customer_supplement
+        takeover = active_by_thread(sid)
+        if takeover:
+            append_customer_supplement(int(takeover["id"]), content)
+            return TicketOut(
+                ticket_id=ticket_id,
+                need_human=True,
+                session_mode="human_takeover",
+                customer_reply="当前由人工客服为您服务，您的补充已同步给坐席。",
+                human_queue_id=int(takeover["id"]),
+                identity_verified=identity_verified,
+                conversation=[ConversationTurn(**t) for t in convo],
+            )
+
+    # 2.6) 多轮确认/致谢承接：客户回"好的/谢谢"不是新咨询，
+    #      避免离线分类把它判成 OTHER + 低置信度后误转人工、污染坐席队列。
+    if persist and last_reply and _is_acknowledgement(content):
+        ack = "好的，已收到您的回复。如有其他问题，随时告诉我。"
+        if reply_similarity(ack, last_reply) >= 0.88:
+            ack = "收到，祝您生活愉快，有需要随时找我。"
+        full_ack = convo + [{"role": "assistant", "content": ack, "speaker": "ai"}]
+        try:
+            graph.update_state(config, {"conversation": full_ack[-_MAX_HISTORY:]})
+        except Exception as e:  # noqa: BLE001
+            log("warning", "确认消息写回失败", error=str(e))
+        return TicketOut(
+            ticket_id=ticket_id,
+            customer_reply=ack,
+            draft_reply=ack,
+            need_human=False,
+            session_mode="ai",
+            identity_verified=identity_verified,
+            conversation=[ConversationTurn(**t) for t in full_ack[-_MAX_HISTORY:]],
+        )
 
     init_state: dict[str, Any] = {
         "ticket_id": ticket_id,
         "raw_text": content,
         "customer_id": customer_id or "",
         "order_id": order_id or "",
+        "identity_error": identity_error,
+        "last_reply": last_reply,
         "retry_count": 0,
         "review_round": 0,
         "review_history": [],
@@ -351,11 +434,25 @@ def run_ticket(
     result = graph.invoke(init_state, config=config)
 
     draft = to_plain_text(result.get("draft_reply", ""))
-    # 3) 把本轮助手回复写回 conversation 并落 checkpointer，
+    trace = list(result.get("trace") or [])
+    need_human = bool(result.get("need_human"))
+    # 服务端重复硬校验：Prompt 里的"不要重复"是软约束，这里用确定性相似度兜底
+    if not need_human and draft and last_reply and reply_similarity(draft, last_reply) >= 0.88:
+        draft = "好的，已收到您的回复。如需继续处理或有其他问题，随时告诉我。"
+        trace.append("重复拦截：草稿与上一轮回复高度相似，已改为简短承接")
+    # 对客话术与内部草稿分离：转人工时用统一交接话术（含真实 SLA），
+    # 内部草稿仍保留给坐席复盘、反馈改写幅度与难例池，不直接发给客户。
+    customer_reply = draft
+    if need_human:
+        raw_handoff = result.get("handoff") or {}
+        customer_reply = to_plain_text(
+            raw_handoff.get("customer_message") or raw_handoff.get("suggested_opening") or ""
+        ) or draft
+    # 3) 把本轮对客回复写回 conversation 并落 checkpointer，
     #    下一次同 thread_id 调用即便不传 history 也能接续。
     full_convo = list(result.get("conversation") or convo)
-    if draft and (not full_convo or full_convo[-1].get("role") != "assistant"):
-        full_convo.append({"role": "assistant", "content": draft})
+    if customer_reply and (not full_convo or full_convo[-1].get("role") != "assistant"):
+        full_convo.append({"role": "assistant", "content": customer_reply, "speaker": "ai"})
     full_convo = full_convo[-_MAX_HISTORY:]
     if persist:
         try:
@@ -459,7 +556,8 @@ def run_ticket(
     clean_handoff = None
     if raw_handoff:
         clean_handoff = Handoff(**{
-            k: _plain(v) if k in ("reason", "evidence", "suggested_opening", "sla", "queue")
+            k: _plain(v) if k in ("reason", "evidence", "suggested_opening",
+                                  "customer_message", "sla", "queue")
             or k == "missing_info" else v
             for k, v in raw_handoff.items()
         })
@@ -476,7 +574,10 @@ def run_ticket(
         category=result.get("category", ""),
         confidence=result.get("confidence", 0.0),
         draft_reply=draft,
-        need_human=result.get("need_human", False),
+        customer_reply=customer_reply,
+        need_human=need_human,
+        session_mode="ai",
+        identity_verified=identity_verified,
         handoff=clean_handoff,
         kb_hits=display_hits,
         order_info=result.get("order_info"),
@@ -487,7 +588,7 @@ def run_ticket(
         review_history=clean_history,
         evidence_report=result.get("evidence_report", {}),
         conversation=[ConversationTurn(**t) for t in full_convo],
-        trace=[to_plain_text(str(t)) for t in (result.get("trace") or [])],
+        trace=[to_plain_text(str(t)) for t in trace],
         decision_id=decision_id,
         human_queue_id=human_queue_id,
         cost=cost_report,

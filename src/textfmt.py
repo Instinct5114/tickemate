@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import re
+from difflib import SequenceMatcher
 
 _CJK = "\u4e00-\u9fff"
 
@@ -109,3 +110,16 @@ def source_label(source: str | None) -> str:
     if name and section:
         return f"{name} · {section}"
     return name or section or "知识库"
+
+
+def reply_similarity(left: str | None, right: str | None) -> float:
+    """两段客服回复的相似度（0~1），用于拦截 AI 逐字复读上一轮话术。"""
+    def _norm(s: str | None) -> str:
+        return re.sub(r"\s+", "", to_plain_text(s))
+
+    a, b = _norm(left), _norm(right)
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 1.0
+    return SequenceMatcher(None, a, b).ratio()

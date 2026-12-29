@@ -26,9 +26,14 @@ CATEGORY_LIST = [c.value for c in Category]
 
 
 class ConversationTurn(BaseModel):
-    """对话历史中的一轮。role=user 为客户消息，role=assistant 为客服/Agent 回复。"""
+    """对话历史中的一轮。role=user 为客户消息，role=assistant 为客服/Agent 回复。
+
+    speaker 区分 assistant 是谁说的：ai 为智能客服，human 为人工坐席。
+    服务端多轮记忆必须保留这个身份，否则下一轮 AI 会把人工结论当自己的话复述。
+    """
     role: str = Field(..., pattern="^(user|assistant)$")
     content: str
+    speaker: str = Field("ai", pattern="^(ai|human)$")
 
 
 class TicketIn(BaseModel):
@@ -80,11 +85,12 @@ class Handoff(BaseModel):
     queue: str = "客服二线"
     reason: str
     reason_code: str = "UNKNOWN"   # 结构化原因码，供坐席队列统计（第④项）
-    evidence: str = ""             # 判定依据：阈值/命中数/锚定失败项
+    evidence: str = ""             # 判定依据：阈值/命中数/锚定失败项（内部，不对客）
     sla_minutes: int = 120
     missing_info: list[str] = Field(default_factory=list)
     sla: str = "2 小时内响应"
-    suggested_opening: str = ""  # 建议开场话术，UI 转人工卡片展示用
+    suggested_opening: str = ""  # 对客统一转人工话术，含真实 SLA
+    customer_message: str = ""   # 对客最终话术（与 suggested_opening 同源）
 
 
 class TicketOut(BaseModel):
@@ -94,6 +100,16 @@ class TicketOut(BaseModel):
     confidence: float = 0.0
     draft_reply: str = ""
     need_human: bool = False
+    customer_reply: str = Field(
+        "", description="实际发给客户的回复：转人工时为统一交接话术，否则等于 draft_reply；"
+                        "draft_reply 保留内部草稿供坐席复盘与反馈归因"
+    )
+    session_mode: str = Field(
+        "ai", description="会话接管态：ai 为智能客服服务，human_takeover 为人工接管中（AI 不插话）"
+    )
+    identity_verified: bool = Field(
+        True, description="客户与订单归属校验是否通过；false 时订单信息未被读取"
+    )
     handoff: Optional[Handoff] = None
     kb_hits: list[KbHit] = Field(default_factory=list)
     order_info: Optional[dict] = None

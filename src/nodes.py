@@ -9,6 +9,7 @@ LLM 分支与离线兜底共用同一输入输出契约，切换 USE_LLM 不需�
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from typing import Any
@@ -39,7 +40,7 @@ from .prompts import (
 from .prompt_registry import system_template
 from .rag import kb_context_for_prompt, search_kb
 from .schema import Category, ClassifyResult, KbHit, SelfCheckResult
-from .textfmt import to_plain_text
+from .textfmt import reply_similarity, to_plain_text
 from .tools import ALL_TOOLS, escalate_to_human
 
 # 没有检索价值的泛类目：拿它们去查知识库只会匹配到"其他商品"这类
@@ -115,10 +116,16 @@ def _kb_fingerprint(state: dict) -> str:
     没有这一步，缓存会把过期政策继续发给客户。
     """
     hits = state.get("kb_hits", [])
-    raw = "|".join(f"{h.get('source')}:{h.get('score')}" for h in hits)
+    import hashlib
+    # 正文也进指纹：只按 source:score 时，改了条款内容但检索分不变，
+    # 纯政策咨询会继续命中旧草稿——这是上线级合规风险。
+    raw = "|".join(
+        f"{h.get('source')}:{h.get('score')}:"
+        f"{hashlib.sha1(str(h.get('text') or '').encode('utf-8')).hexdigest()[:10]}"
+        for h in hits
+    )
     if not raw:
         return "nokb"
-    import hashlib
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
 
 
@@ -308,10 +315,23 @@ def retrieve_node(state: dict) -> dict:
     # 不做全局按分排序 —— 理由见 _collect_supplementary 的注释。
     hits = (primary_ranked + secondary)[: settings.top_k]
     order_info = None
-    oid = state.get("order_id") or (re.search(r"[Aa]\d{4}", content).group(0)
-                                    if _has_order_id(content) else None)
+    # 本轮原文明确提到的订单号优先于登录态下拉框：客户说"另一个单 A1002"
+    # 时，不能还按登录态的 A1023 回答。原文没有才回退到会话绑定的订单号。
+    m = re.search(r"[Aa]\d{4}", content)
+    oid = (m.group(0) if m else state.get("order_id")) or None
     if oid:
         order_info = query_order(oid)
+        cid = str(state.get("customer_id") or "").strip().upper()
+        if order_info and cid and \
+                str(order_info.get("customer_id") or "").strip().upper() != cid:
+            # 客户在原文里报了别人的单号：入口校验拦不住，检索层必须兜住
+            return {
+                "kb_hits": [h.model_dump() for h in hits],
+                "order_info": None,
+                "order_id": "",
+                "identity_error": "订单与当前登录客户不匹配，已停止读取该订单信息",
+                "trace": state.get("trace", []) + ["检索：订单归属不匹配，已拒绝读取订单详情"],
+            }
 
     trace_event(tid, "retrieve", kb_hits=len(hits), order=oid)
     return {
@@ -401,6 +421,17 @@ def act_node(state: dict) -> dict:
             args["customer_id"] = state["customer_id"]
         if "order_id" in args and state.get("order_id"):
             args["order_id"] = state["order_id"]
+        # 模型自主调订单工具时也可能编造/猜出他人单号，调用前按登录客户再做一次归属校验
+        if call["name"] == "get_order_status" and args.get("order_id") and \
+                state.get("customer_id"):
+            row = query_order(str(args["order_id"]))
+            if row and str(row.get("customer_id") or "").strip().upper() != \
+                    str(state["customer_id"]).strip().upper():
+                out = json.dumps({"error": "order_not_owned",
+                                  "message": "订单与登录客户不匹配"}, ensure_ascii=False)
+                tool_msgs.append(ToolMessage(content=out, tool_call_id=call["id"]))
+                tool_results.append({"tool": call["name"], "args": args, "result": out})
+                continue
         try:
             out = fn.invoke(args)
         except Exception as e:  # noqa: BLE001
@@ -442,7 +473,10 @@ def draft_node(state: dict) -> dict:
         # 缓存指纹带上生效 Prompt 版本：改版提示词后旧草稿必须立即失效，
         # 否则难例影子回放会命中旧缓存，误判"修复通过/未通过"。
         pv = (state.get("prompt_versions") or {}).get("prompt_version", "")
+        last_reply = str(state.get("last_reply") or "")
         fp = _kb_fingerprint(state) + (f"|{pv}" if pv else "")
+        if last_reply:
+            fp += "|" + hashlib.sha1(last_reply.encode("utf-8")).hexdigest()[:10]
         if _cacheable(state):
             cached = DRAFT_CACHE.get(category, state["raw_text"], fp)
             if cached:
@@ -489,6 +523,12 @@ def draft_node(state: dict) -> dict:
                 expert_persona=persona,
                 review_issues="\n".join(f"- {i}" for i in issues) or "无（首版草稿）",
             )
+            if last_reply:
+                prompt += (
+                    "\n【禁止复读】上一轮客服已回复：" + last_reply[:200]
+                    + "。本轮不得逐字或几乎逐字重复这段话，须针对客户本轮的新内容作答；"
+                    "若客户只是确认或致谢，用一句简短确认即可。"
+                )
             resp = llm.invoke(prompt)
             # 模型偶尔仍会带 **、# 或来源标注；这里做确定性净化，
             # 保证草稿、缓存、人工队列和快照里都是自然语言纯文本。
@@ -536,12 +576,23 @@ def _template_draft(state: dict, hits: list[KbHit]) -> str:
         base += "这类情况需要人工介入核实，我们已为您转接人工客服，稍后会有专人联系您。"
     if state.get("order_info"):
         base += f"您的订单当前状态为「{state['order_info'].get('status')}」。"
-    missing = state.get("missing_info", [])
+    # "问题类型的具体描述"等是内部诊断元数据，不对客输出
+    missing = [
+        to_plain_text(str(m)) for m in state.get("missing_info", [])
+        if str(m).strip() and "问题类型的具体描述" not in str(m)
+    ]
     if missing:
         base += "为了尽快处理，麻烦您补充：" + "、".join(missing) + "。"
     elif first:
         # 不写死具体时限：知识库没写明的时限就是编造，会被证据锚定硬校验拦下
         base += "我们会在核实后尽快给您明确答复。"
+    # 硬拦截逐字复读：上一轮已给过几乎相同的话术时，改为承接客户本轮的新内容
+    last_reply = str(state.get("last_reply") or "")
+    if last_reply and reply_similarity(base, last_reply) >= 0.85:
+        utterance = to_plain_text(state.get("raw_text", ""))
+        if re.fullmatch(r"(好|好的|嗯|收到|谢谢|感谢|麻烦了|ok|OK|知道了|明白了)[。！!，,~\s]*", utterance):
+            return "好的，已收到您的回复。如需继续处理或有其他问题，随时告诉我。"
+        return "您补充的信息我们已收到，正在结合此前记录为您核实，有进展会第一时间回复您。"
     if hits and not unclassifiable:
         trace_event(state.get("ticket_id", ""), "kb_source",
                     source=hits[0].source)

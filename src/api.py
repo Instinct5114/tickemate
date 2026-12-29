@@ -28,8 +28,8 @@ from . import experiment as exp_mod
 from . import prompt_registry as prompt_mod
 from .db import (add_hard_case, cost_stats, feedback_stats, feedback_stats_by_version,
                  get_cost_events, get_decision, hard_case_stats, init_db, list_hard_cases,
-                 mark_adopted, resolve_hard_case, save_feedback,
-                 save_feedback_with_context, ticket_stats)
+                 mark_adopted, orders_by_customer, query_order, resolve_hard_case,
+                 save_feedback, save_feedback_with_context, ticket_stats)
 from .graph import run_ticket
 from .human_loop import (REASON_POLICY, add_note, claim, get_queue_item,
                          latest_by_ticket, list_queue, queue_stats, resolve, return_to_ai)
@@ -404,9 +404,23 @@ def health(request: Request) -> HealthOut:
     )
 
 
+@app.get("/customers/{customer_id}/orders")
+def customer_orders(customer_id: str, _=Depends(guard)) -> dict:
+    """后端下发登录客户名下的订单，供用户对话门户绑定订单下拉框。"""
+    return {"customer_id": customer_id.strip().upper(),
+            "orders": orders_by_customer(customer_id)}
+
+
 @app.post("/tickets/process", response_model=TicketOut)
 def process_ticket(payload: TicketIn, request: Request, _=Depends(guard)) -> TicketOut:
     """处理一条工单。thread_id 缺省用工单号，传入相同值即为同一会话（多轮）。"""
+    # 身份归属校验：登录客户不能查询别人的订单，在入口直接拒绝，不落脏决策
+    if payload.customer_id and payload.order_id:
+        row = query_order(payload.order_id)
+        if row and str(row.get("customer_id") or "").strip().upper() != \
+                payload.customer_id.strip().upper():
+            raise HTTPException(status_code=400,
+                                detail="订单与当前登录客户不匹配，请核对订单号")
     try:
         out = run_ticket(
             ticket_id=payload.ticket_id,

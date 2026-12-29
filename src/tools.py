@@ -85,7 +85,23 @@ def escalate_to_human(ticket_id: str, reason: str,
     第④项：补上结构化原因码、判定依据与分级 SLA，让二线不用重问客户。
     """
     sla_min = int(sla_minutes or 120)
-    sla_text = f"{sla_min} 分钟内响应" if sla_min < 60 else f"{sla_min // 60} 小时内响应"
+    if sla_min < 60:
+        sla_text = f"{sla_min} 分钟内响应"
+        contact = f"{sla_min} 分钟内主动联系您处理"
+    else:
+        hours = sla_min // 60
+        sla_text = f"{hours} 小时内响应"
+        contact = f"{hours} 小时内主动联系您处理"
+    # missing_info 里的"问题类型的具体描述"等是给模型/排障用的内部诊断项，
+    # 不对客展示；只把真正需要客户配合的信息写进交接话术。
+    internal_tokens = ("问题类型的具体描述", "身份核验", "具体操作步骤")
+    public_missing = [
+        str(m).strip() for m in (missing_info or [])
+        if str(m).strip() and not any(t in str(m) for t in internal_tokens)
+    ][:3]
+    opening = f"您好，您反馈的问题已转交人工客服，我们会在 {contact}。"
+    if public_missing:
+        opening += "为加快处理，方便的话请先补充：" + "、".join(public_missing) + "。"
     return {
         "queue": "客服二线",
         "reason": reason,
@@ -95,11 +111,8 @@ def escalate_to_human(ticket_id: str, reason: str,
         "missing_info": missing_info or [],
         "sla": sla_text,
         "ticket_id": ticket_id,
-        "suggested_opening": (
-            "您好，您反馈的问题已转交专人处理，"
-            f"我们会在 {sla_text.replace('响应', '主动联系您')}。需要您先补充："
-            f"{'、'.join(missing_info or []) or '无'}"
-        ),
+        "suggested_opening": opening,
+        "customer_message": opening,
     }
 
 

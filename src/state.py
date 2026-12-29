@@ -14,6 +14,8 @@ class TicketState(TypedDict, total=False):
     raw_text: str                    # 脱敏后的工单原文
     customer_id: str                 # 客户号（登录态/工单系统带入）
     order_id: str                    # 订单号（登录态/工单系统带入，或从原文提取）
+    identity_error: str              # 身份/订单归属校验失败原因（不泄露给客户）
+    last_reply: str                  # 上一轮客服/人工回复，用于禁止复读
     messages: Annotated[list[BaseMessage], add_messages]
     conversation: list[dict]         # 用户可见的干净对话历史 [{role,content}]，跨轮累积
     history_summary: str             # 上一轮对话摘要，注入分类/草稿 prompt 实现真多轮

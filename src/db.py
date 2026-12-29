@@ -477,6 +477,16 @@ def query_order(order_id: str) -> Optional[dict]:
     return dict(row) if row else None
 
 
+def orders_by_customer(customer_id: str) -> list[dict]:
+    """后端下发某登录客户的订单列表，前端不再维护硬编码副本。"""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM orders WHERE customer_id=? ORDER BY order_id",
+            (customer_id.strip().upper(),),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def query_customer(customer_id: str) -> Optional[dict]:
     with get_conn() as conn:
         row = conn.execute(
