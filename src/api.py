@@ -543,13 +543,27 @@ def add_hard_case_api(query: str, source: str = "", category: str = "",
 
 
 @app.patch("/hard-cases/{case_id}/resolve")
-def resolve_hard_case_api(case_id: int, resolved: bool = True,
+def resolve_hard_case_api(case_id: int, resolved: bool = True, note: str = "",
                           _=Depends(guard)) -> dict:
-    """标记难例已修复（回归通过后），用于观察 open→resolved 趋势。"""
-    ok = resolve_hard_case(case_id, resolved)
+    """人工确认修复 / 重新打开难例。自动复测见 POST /hard-cases/recheck。"""
+    ok = resolve_hard_case(case_id, resolved, by="manual",
+                           note=note or ("人工确认修复" if resolved else ""))
     if not ok:
         raise HTTPException(status_code=404, detail="难例不存在")
     return {"ok": True, "case_id": case_id, "resolved": resolved}
+
+
+@app.post("/hard-cases/recheck")
+def hard_cases_recheck(limit: int = 10, force: bool = False,
+                       _=Depends(guard)) -> dict:
+    """服务端影子回放复测未解决难例（修复后自动收敛，不依赖人工点按钮）。
+
+    回放使用难例当时保存的上下文在后台重跑，不写用户会话、不再入人工队列；
+    配置指纹未变时跳过，避免重复调用模型。
+    """
+    from .hard_case_loop import recheck_open_cases
+
+    return {"ok": True, **recheck_open_cases(limit=limit, force=force)}
 
 
 # ---------------------------------------------------------------- 人工闭环（第④项）

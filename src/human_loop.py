@@ -30,7 +30,9 @@ REASON_POLICY: dict[str, tuple[str, int]] = {
 }
 
 ACTIVE_STATUSES = ("pending", "claimed", "returned")
-ALL_STATUSES = ("pending", "claimed", "resolved", "returned")
+# rerun_resolved：坐席退回后 AI 重跑已能解决，不再占用人工待办；
+# 它既不是人工结单（不产生反馈/难例），也不算未处理。
+ALL_STATUSES = ("pending", "claimed", "resolved", "returned", "rerun_resolved")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS human_queue (
@@ -364,14 +366,106 @@ def resolve(queue_id: int, resolution: str, actor: str = "",
 
 
 def return_to_ai(queue_id: int, actor: str = "", reason: str = "") -> dict:
-    """退回待重跑（不自动重跑，避免无人兜底时无限循环）。"""
+    """坐席退回并让 AI 真正重跑一次（不是只改状态）。
+
+    真实业务里坐席把工单退回，是希望"按我的补充意见让智能客服再答一遍"，
+    而不是把状态改成已退回就结束。这里：
+    1. 用原会话上下文（原话/客户/订单/多轮历史）带上退回意见重跑；
+    2. 重跑后 AI 能独立解决（不转人工且审核通过）→ 状态置 rerun_resolved，
+       新回复回填到 resolution，由对话面板推送给用户，不再占用人工队列；
+    3. 重跑后仍需要人工 → 状态回到 pending（重新进入待接单列表，清空坐席），
+       刷新草稿与转人工原因，便于下一位坐席接手；
+    4. 重跑本身异常时退回旧行为 returned，避免把工单卡死。
+
+    不要求先接单：待接单或已接单（处置中）都可退回；已结单不允许退回，
+    因为人工回复已经回填给用户并回流为反馈/难例资产，不能事后改写对话。
+    """
+    reason_text = (reason or "").strip() or "坐席退回重新核查"
     with get_conn() as conn:
-        _require_status(conn, queue_id, ("pending", "claimed"))
+        row = _require_status(conn, queue_id, ("pending", "claimed"))
+        _log_event(conn, queue_id, "return", actor, reason_text)
+
+    decision = get_decision(row.get("decision_id") or 0)
+    query = (row.get("query") or (decision or {}).get("query") or "").strip()
+    result = None
+    error = ""
+    if query:
+        try:
+            import json as _json
+
+            from .graph import run_ticket
+
+            history: list[dict] = []
+            if decision and decision.get("history_json"):
+                try:
+                    loaded = _json.loads(decision["history_json"])
+                    if isinstance(loaded, list):
+                        history = loaded
+                except (ValueError, TypeError):
+                    history = []
+            result = run_ticket(
+                ticket_id=row.get("ticket_id") or f"queue-{queue_id}",
+                content=query,
+                customer_id=(decision or {}).get("customer_id") or None,
+                order_id=(decision or {}).get("order_id") or None,
+                thread_id=row.get("ticket_id") or None,
+                history=history,
+                auto_enqueue=False,      # 复用本工单，不再新建待办
+                rerun_hint=reason_text,
+            )
+        except Exception as e:  # noqa: BLE001 - 重跑失败要能回退，不能把工单卡死
+            error = str(e)
+
+    if result is None:
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE human_queue SET status='returned', updated_at=CURRENT_TIMESTAMP"
+                " WHERE id=?",
+                (queue_id,),
+            )
+            _log_event(conn, queue_id, "rerun_failed", actor,
+                       error or "缺少原始问题，无法重跑，已退回待重试")
+        return get_queue_item(queue_id)  # type: ignore[return-value]
+
+    history_review = result.review_history or []
+    review_ok = (not history_review) or bool(
+        (history_review[-1] or {}).get("passed", True) if isinstance(history_review[-1], dict) else True
+    )
+    new_decision_id = int(result.decision_id or row.get("decision_id") or 0)
+
+    if (not result.need_human) and review_ok:
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE human_queue SET status='rerun_resolved', resolution=?, ai_draft=?,"
+                " decision_id=?, resolved_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP"
+                " WHERE id=?",
+                (result.draft_reply, result.draft_reply, new_decision_id, queue_id),
+            )
+            _log_event(
+                conn, queue_id, "rerun_solved", actor,
+                f"退回意见：{reason_text}；智能客服重跑后已解决，回复：{result.draft_reply[:120]}",
+            )
+        return get_queue_item(queue_id)  # type: ignore[return-value]
+
+    handoff = result.handoff
+    code = getattr(handoff, "reason_code", "") if handoff else ""
+    if code not in REASON_POLICY:
+        code = row.get("reason_code") or "UNKNOWN"
+    label = REASON_POLICY[code][0]
+    new_reason = (getattr(handoff, "reason", "") if handoff else "") or label
+    new_evidence = (getattr(handoff, "evidence", "") if handoff else "") or ""
+    with get_conn() as conn:
         conn.execute(
-            "UPDATE human_queue SET status='returned', updated_at=CURRENT_TIMESTAMP WHERE id=?",
-            (queue_id,),
+            "UPDATE human_queue SET status='pending', assignee=NULL, claimed_at=NULL,"
+            " query=?, ai_draft=?, reason_code=?, reason=?, evidence=?, decision_id=?,"
+            " updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (query, result.draft_reply, code, new_reason, new_evidence,
+             new_decision_id, queue_id),
         )
-        _log_event(conn, queue_id, "return", actor, reason or "退回待重跑")
+        _log_event(
+            conn, queue_id, "rerun_still_human", actor,
+            f"退回意见：{reason_text}；智能客服重跑后仍需人工（{label}）",
+        )
     return get_queue_item(queue_id)  # type: ignore[return-value]
 
 

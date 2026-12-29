@@ -279,6 +279,8 @@ tr:last-child td{border-bottom:0}tbody tr:hover{background:#fafbfe}
 .hard-meta{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px;font-size:11px;color:var(--muted)}
 .hard-side{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
 @media(max-width:720px){.hard-item{grid-template-columns:1fr}.hard-side{align-items:flex-start}}
+label.chk{display:inline-flex;align-items:center;gap:5px;margin:0;font-size:11.5px;font-weight:600;color:var(--muted);cursor:pointer;white-space:nowrap}
+label.chk input{width:auto;margin:0}
 .pager{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;
   border-top:1px solid var(--line2);font-size:11.5px;color:var(--muted);flex-wrap:wrap}
 .pager .pages{display:flex;gap:6px;align-items:center}
@@ -471,7 +473,7 @@ tr:last-child td{border-bottom:0}tbody tr:hover{background:#fafbfe}
           <div class="actions"><button class="iconbtn sm" onclick="loadHuman()">刷新队列</button></div></div>
         <div class="kpis" id="human-kpis"></div>
         <div class="card"><div class="card-head"><h2>待处置工单</h2><div class="toolbar">
-          <select id="human-status"><option value="">全部状态</option><option value="pending">待接单</option><option value="claimed">处置中</option><option value="resolved">已结单</option><option value="returned">已退回</option></select>
+          <select id="human-status"><option value="">全部状态</option><option value="pending">待接单</option><option value="claimed">处置中</option><option value="resolved">已结单</option><option value="returned">已退回</option><option value="rerun_resolved">智能客服已解决</option></select>
           <button class="iconbtn sm" onclick="loadHuman()">筛选</button></div></div>
           <div class="tablewrap table-scroll"><table><thead><tr><th>ID</th><th>原因</th><th>分类</th><th>状态</th><th>等待</th><th>操作</th></tr></thead><tbody id="human-rows"></tbody></table></div>
           <div class="pager" id="human-pager"></div>
@@ -519,7 +521,14 @@ tr:last-child td{border-bottom:0}tbody tr:hover{background:#fafbfe}
           <div class="actions"><button class="iconbtn sm" onclick="loadEval()">刷新</button></div></div>
         <div class="kpis" id="eval-kpis"></div>
         <div class="card">
-          <div class="card-head"><h2>难例池</h2><span class="desc" id="hard-stats"></span></div>
+          <div class="card-head">
+            <h2>难例池 <span class="desc" id="hard-stats"></span></h2>
+            <div class="toolbar">
+              <label class="chk"><input type="checkbox" id="hard-show-resolved">显示已修复</label>
+              <button class="iconbtn sm" id="btn-hard-recheck">服务端复测未修复</button>
+            </div>
+          </div>
+          <div class="hint" style="padding:9px 16px 0;margin:0">修复验证在服务端用当时的真实对话上下文自动回放，不改写用户会话，也不需要在用户门户重演</div>
           <div class="hard-list" id="hard-list"></div>
         </div>
         <div class="grid g-2" style="margin-top:14px">
@@ -710,8 +719,8 @@ function toggleClampMore(btn){
   const collapsed=box.classList.toggle('clamp');
   btn.textContent=collapsed?'展开':'收起';
 }
-const HUMAN_STATUS={pending:'待接单',claimed:'处置中',resolved:'已结单',returned:'已退回'};
-const STATUS_LABEL={published:'已发布',draft:'草稿',archived:'已下架',active:'生效中',builtin:'内置基线',running:'运行中',paused:'已暂停',rolled_back:'已回滚',completed:'已完成',pending:'待接单',claimed:'处置中',resolved:'已结单',returned:'已退回',failed:'失败',passed:'通过',ok:'正常',warning:'警告',broken:'异常'};
+const HUMAN_STATUS={pending:'待接单',claimed:'处置中',resolved:'已结单',returned:'已退回',rerun_resolved:'智能客服已解决'};
+const STATUS_LABEL={published:'已发布',draft:'草稿',archived:'已下架',active:'生效中',builtin:'内置基线',running:'运行中',paused:'已暂停',rolled_back:'已回滚',completed:'已完成',pending:'待接单',claimed:'处置中',resolved:'已结单',returned:'已退回',rerun_resolved:'智能客服已解决',failed:'失败',passed:'通过',ok:'正常',warning:'警告',broken:'异常'};
 let HUMAN_CODE_LABELS={};
 const fmt = (v, d=2) => v==null || v==='' || Number.isNaN(Number(v)) ? '—' : Number(v).toFixed(d);
 function toast(msg, tone='info'){
@@ -779,7 +788,7 @@ function renderTable(id, rows, emptyText='暂无数据'){
 }
 function toneByStatus(s){
   s=String(s||'').toLowerCase();
-  if(['published','active','resolved','passed','ok','completed','verified','true'].includes(s)) return 'green';
+  if(['published','active','resolved','rerun_resolved','passed','ok','completed','verified','true'].includes(s)) return 'green';
   if(['running','claimed','draft'].includes(s)) return 'blue';
   if(['pending','returned','archived','paused','warning'].includes(s)) return 'amber';
   if(['rolled_back','failed','overdue','false','broken'].includes(s)) return 'red';
@@ -997,6 +1006,7 @@ async function pollHumanReply(){
       const tips={pending:'已转交人工客服，正在等待坐席接单',
         claimed:'人工客服'+(it.assignee?(' '+it.assignee):'')+' 已接单，正在为您处理',
         returned:'工单已退回重新核查，处理完成后会在这里回复您',
+        rerun_resolved:'智能客服已重新核实并回复',
         resolved:'人工客服已回复'};
       humanNoticeEl.textContent=tips[it.status]||humanNoticeEl.textContent;
     }
@@ -1004,6 +1014,13 @@ async function pollHumanReply(){
     if(it.status==='resolved'&&it.resolution&&lastShownReply!==key){
       lastShownReply=key;
       bubble('agent', it.resolution, humanReplyLabel(it));
+      convHistory.push({role:'assistant',content:plain(it.resolution)});
+      stopHumanPoll();
+    }
+    // 坐席退回后 AI 重跑已解决：以智能客服身份下发新回复，不留人工回复气泡
+    if(it.status==='rerun_resolved'&&it.resolution&&lastShownReply!==key){
+      lastShownReply=key;
+      bubble('bot', it.resolution, '智能客服（重新核实）');
       convHistory.push({role:'assistant',content:plain(it.resolution)});
       stopHumanPoll();
     }
@@ -1141,24 +1158,30 @@ async function selectQueue(id){
 }
 function renderQueuePanel(it){
   const stLabel=HUMAN_STATUS[it.status]||it.status;
+  const closed=(it.status==='resolved'||it.status==='rerun_resolved');
   $('human-sel').textContent='工单 #'+it.id+' · '+stLabel;
   const canClaim=(it.status==='pending'||it.status==='returned');
-  const canResolve=(it.status!=='resolved');
+  const canResolve=(!closed);
   const canReturn=(it.status==='pending'||it.status==='claimed');
+  const hint=it.status==='resolved'?'该工单已结单，最终回复已回流为反馈与难例资产。'
+    :it.status==='rerun_resolved'?'坐席退回后智能客服已重跑并给出可用回复，回复已回填到用户对话，无需人工再处理。'
+    :'操作成功后状态与回流结果会就地刷新。';
   $('human-panel').innerHTML=`
     <div class="kv" style="margin-bottom:12px">${kvRows({
       '原因':HUMAN_CODE_LABELS[it.reason_code]||it.reason||it.reason_code,'分类':it.category,'置信度':it.confidence,
       '客户描述':plain(it.content||it.query),'坐席':it.assignee||'未分配','状态':stLabel
     })}</div>
-    ${it.resolution?`<div class="field"><label>已回填的最终回复</label><div class="draft">${esc(plain(it.resolution))}</div></div>`:''}
-    <div class="field"><label>坐席名</label><input id="q-assignee" value="${esc(it.assignee||'agent-01')}" ${it.status==='resolved'?'disabled':''}></div>
-    <div class="field"><label>处置结果</label><textarea id="q-resolution" style="min-height:66px" placeholder="人工最终回复内容…" ${it.status==='resolved'?'disabled':''}></textarea></div>
+    ${it.status==='resolved'?`<div class="field"><label>已回填的最终回复</label><div class="draft">${esc(plain(it.resolution))}</div></div>`:''}
+    ${it.status==='rerun_resolved'?`<div class="field"><label>智能客服重跑后的回复</label><div class="draft">${esc(plain(it.resolution))}</div></div>`:''}
+    <div class="field"><label>坐席名</label><input id="q-assignee" value="${esc(it.assignee||'agent-01')}" ${closed?'disabled':''}></div>
+    <div class="field"><label>处置结果</label><textarea id="q-resolution" style="min-height:66px" placeholder="人工最终回复内容…" ${closed?'disabled':''}></textarea></div>
+    ${canReturn?`<div class="field"><label>退回意见（智能客服重跑时参考）</label><input id="q-return-reason" type="text" placeholder="例如：先按知识库口径答复，不要直接承诺赔付"></div>`:''}
     <div class="toolbar">
       <button class="iconbtn sm" onclick="queueAction('claim')" ${canClaim?'':'disabled'} title="${canClaim?'':'仅待接单或已退回的工单可以接单'}">接单</button>
-      <button class="iconbtn ok sm" onclick="queueAction('resolve')" ${canResolve?'':'disabled'} title="${canResolve?'':'工单已结单'}">结单并回流</button>
-      <button class="iconbtn danger sm" onclick="queueAction('return')" ${canReturn?'':'disabled'} title="${canReturn?'':'仅待接单或处置中的工单可以退回'}">退回重跑</button>
+      <button class="iconbtn ok sm" onclick="queueAction('resolve')" ${canResolve?'':'disabled'} title="${canResolve?'':'工单已结束'}">结单并回流</button>
+      <button class="iconbtn danger sm" onclick="queueAction('return')" ${canReturn?'':'disabled'} title="${canReturn?'':'仅待接单或处置中的工单可以退回重跑'}">退回重跑</button>
     </div>
-    <div class="hint" style="margin-top:8px">${it.status==='resolved'?'该工单已结单，最终回复已回流为反馈与难例资产。':'操作成功后状态与回流结果会就地刷新。'}</div>`;
+    <div class="hint" style="margin-top:8px">${hint}</div>`;
 }
 async function queueAction(act){
   if(!selectedQueue) return;
@@ -1172,7 +1195,14 @@ async function queueAction(act){
       await post('/human/queue/'+id+'/resolve',{resolution,actor:assignee});
       msg='已结单并回流反馈';
     }
-    if(act==='return'){ await post('/human/queue/'+id+'/return',{actor:assignee,reason:'需重新检索或补充信息'}); msg='已退回待重跑'; }
+    if(act==='return'){
+      const reason=($('q-return-reason')&&$('q-return-reason').value.trim())||'坐席退回重新核查';
+      const res=await post('/human/queue/'+id+'/return',{actor:assignee,reason});
+      const st=res&&res.item&&res.item.status;
+      msg=st==='rerun_resolved'?'智能客服重跑后已解决，回复已回填用户对话'
+        :st==='pending'?'智能客服重跑后仍需人工，工单已回到待接单'
+        :'已退回待重试';
+    }
     toast(msg,'ok');
     selectedQueue=await api('/human/queue/'+id);
     renderQueuePanel(selectedQueue);
@@ -1266,18 +1296,35 @@ $('kb-filter').onchange=()=>renderKbRows(kbRows);
 $('kb-reindex').onclick=async()=>{ try{ await post('/kb/reindex'); toast('索引已重建','ok'); await loadKb(); }catch(e){ toast(e.message,'err'); } };
 
 /* ---------------- 评测与难例 ---------------- */
-async function loadEval(){
+let evalAutoChecking=false;
+async function loadEval(auto=true){
   try{
-    const [fb,ver,hc]=await Promise.all([api('/feedback/stats'),api('/feedback/stats/by-version'),api('/hard-cases')]);
+    const withResolved=$('hard-show-resolved')&&$('hard-show-resolved').checked;
+    const [fb,ver,hc]=await Promise.all([
+      api('/feedback/stats'),api('/feedback/stats/by-version'),
+      api('/hard-cases?include_resolved='+(withResolved?'true':'false'))
+    ]);
     const hs=hc.stats||{};
     $('eval-kpis').innerHTML=statCard('反馈总量',fb.total??'—','人工改写回写','')
       +statCard('采纳率',fmt((fb.adopt_rate??0)*100,1)+'%','采纳 '+fmt(fb.adopted,0)+' 条','ok')
       +statCard('难例未解决',hs.open??'—','总计 '+fmt(hs.total,0)+' 条','warn')
-      +statCard('难例已修复',hs.resolved??'—','回归通过后关闭','ok');
+      +statCard('难例已修复',hs.resolved??'—','自动验证 '+fmt(hs.auto_resolved,0)+' / 人工 '+fmt(hs.manual_resolved,0),'ok');
     $('fb-overview').innerHTML='<div class="jsonbox">'+esc(jsonText(fb))+'</div>';
     $('fb-version').innerHTML='<div class="jsonbox">'+esc(jsonText(ver))+'</div>';
     $('hard-stats').textContent=`未解决 ${hs.open??'—'} / 总计 ${hs.total??(hc.cases||[]).length} 条`;
     renderHardList(hc.cases||[]);
+    if(auto&&!evalAutoChecking){
+      evalAutoChecking=true;
+      try{
+        const rc=await post('/hard-cases/recheck?limit=10',{});
+        if(rc&&rc.checked>0){
+          toast(rc.fixed>0?`自动复测 ${rc.checked} 条，确认修复 ${rc.fixed} 条`:`自动复测 ${rc.checked} 条，仍待修复`,'ok');
+          evalAutoChecking=false;
+          return loadEval(false);
+        }
+      }catch(e){ /* 自动复测失败不打断页面 */ }
+      finally{ evalAutoChecking=false; }
+    }
   }catch(e){ toast(e.message,'err'); }
 }
 const HARD_REASON_LABEL={rewritten:'人工大幅改写',discarded:'草稿被弃用',escalated:'已转人工',low_confidence:'分类置信度低'};
@@ -1290,21 +1337,46 @@ function renderHardList(cases){
   if(!cases.length){ box.innerHTML='<div class="empty">难例池为空</div>'; return; }
   box.innerHTML=cases.map(c=>{
     const tags=[pill(plain(hardReasonLabel(c.reason)),'amber')];
-    if(c.resolved) tags.push(pill('已修复','green')); else tags.push(pill('待修复','red'));
+    if(c.resolved){
+      tags.push(pill('已修复','green'));
+      tags.push(pill(c.resolved_by==='auto'?'自动验证':'人工标记',c.resolved_by==='auto'?'blue':'violet'));
+    }else tags.push(pill('待修复','red'));
     const meta=[];
     if(c.category) meta.push('分类：'+esc(plain(c.category)));
     if(c.source) meta.push('来源：'+esc(sourceLabel(c.source)));
     if(c.ticket_id) meta.push('工单：'+esc(c.ticket_id));
+    if(c.resolved_at) meta.push('修复时间：'+esc(c.resolved_at));
+    const check=(c.resolved_note||c.last_check_result||'').trim();
     return `<div class="hard-item">
       <div>
         <div class="hard-q">${longTextCell(plain(c.query||'—'),90)}</div>
         <div class="hard-meta"><span class="mono">#${esc(c.id)}</span>${tags.join('')}${meta.map(x=>'<span>'+x+'</span>').join('')}</div>
+        ${check?`<div class="hard-meta"><span>${esc(plain(check))}</span></div>`:''}
       </div>
-      <div class="hard-side">${c.resolved?'':`<button class="iconbtn sm" onclick="resolveHard(${c.id})">标记修复</button>`}</div>
+      <div class="hard-side">${c.resolved?`<button class="iconbtn sm" onclick="reopenHard(${c.id})">重新打开</button>`:`<button class="iconbtn sm" onclick="resolveHard(${c.id})">标记修复</button>`}</div>
     </div>`;
   }).join('');
 }
-async function resolveHard(id){ try{ await patch('/hard-cases/'+id+'/resolve?resolved=true'); toast('已标记修复','ok'); await loadEval(); }catch(e){ toast(e.message,'err'); } }
+async function resolveHard(id){
+  try{ await patch('/hard-cases/'+id+'/resolve?resolved=true&note='+encodeURIComponent('人工确认修复'),{});
+    toast('已标记为人工确认修复','ok'); await loadEval(false); }
+  catch(e){ toast(e.message,'err'); }
+}
+async function reopenHard(id){
+  try{ await patch('/hard-cases/'+id+'/resolve?resolved=false',{});
+    toast('已重新打开该难例','ok'); await loadEval(false); }
+  catch(e){ toast(e.message,'err'); }
+}
+$('hard-show-resolved').onchange=()=>loadEval(false);
+$('btn-hard-recheck').onclick=async()=>{
+  const btn=$('btn-hard-recheck'); btn.disabled=true;
+  try{
+    const r=await post('/hard-cases/recheck?limit=50&force=true',{});
+    toast(`服务端回放复测 ${r.checked} 条，修复 ${r.fixed} 条`,'ok');
+    await loadEval(false);
+  }catch(e){ toast(e.message,'err'); }
+  finally{ btn.disabled=false; }
+};
 
 /* ---------------- 灰度实验 ---------------- */
 async function loadExperiments(){

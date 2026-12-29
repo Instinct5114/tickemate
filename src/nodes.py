@@ -439,7 +439,10 @@ def draft_node(state: dict) -> dict:
     if settings.use_llm and stage_allowed(route, "draft"):
         # 先查缓存：纯政策咨询（无订单、无工具结果）重复率极高，
         # 命中就直接返回，省一次 LLM 调用。打回重写时 _cacheable 为假，不读缓存。
-        fp = _kb_fingerprint(state)
+        # 缓存指纹带上生效 Prompt 版本：改版提示词后旧草稿必须立即失效，
+        # 否则难例影子回放会命中旧缓存，误判"修复通过/未通过"。
+        pv = (state.get("prompt_versions") or {}).get("prompt_version", "")
+        fp = _kb_fingerprint(state) + (f"|{pv}" if pv else "")
         if _cacheable(state):
             cached = DRAFT_CACHE.get(category, state["raw_text"], fp)
             if cached:

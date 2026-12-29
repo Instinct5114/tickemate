@@ -112,11 +112,46 @@ def test_resolve_can_skip_hard_case(tmp_db):
     assert item["hard_case_id"] == 0
 
 
-def test_return_and_reclaim(tmp_db):
+def test_return_reruns_ai_and_closes_when_solved(tmp_db):
+    """退回重跑要真的重跑：AI 能解决时状态变 rerun_resolved 并回填新回复。"""
     from src import human_loop as hl
 
-    qid = hl.enqueue(0, "T-H2", "乱序问题", "其他", "UNKNOWN")
+    qid = hl.enqueue(0, "T-H2", "退款多久到账", "退款售后", "LOW_CONFIDENCE")
     assert hl.claim(qid, "坐席A")["status"] == "claimed"
+    item = hl.return_to_ai(qid, "坐席A", "按知识库口径直接回答即可")
+    assert item["status"] == "rerun_resolved"
+    assert item["resolution"], "AI 重跑解决后应回填新回复供对话面板推送"
+    actions = [e["action"] for e in item["events"]]
+    assert "return" in actions and "rerun_solved" in actions
+    assert hl.queue_stats()["by_status"]["rerun_resolved"] == 1
+    # 已由智能客服解决，不属于人工待办，也不再允许人工结单
+    assert hl.queue_stats()["open"] == 0
+    with pytest.raises(ValueError):
+        hl.resolve(qid, "人工再结一次", "坐席A")
+
+
+def test_return_goes_back_to_pending_when_ai_still_needs_human(tmp_db):
+    """重跑后 AI 仍解决不了：工单清空坐席、回到待接单，不新建重复工单。"""
+    from src import human_loop as hl
+
+    qid = hl.enqueue(0, "T-H2B", "我要投诉，必须赔我 500 元", "其他", "POLICY_RISK")
+    assert hl.claim(qid, "坐席A")["status"] == "claimed"
+    before = hl.queue_stats()["total"]
+    item = hl.return_to_ai(qid, "坐席A", "先按赔付规则说明，不要直接承诺")
+    assert item["status"] == "pending"
+    assert item["assignee"] in (None, "")
+    assert hl.queue_stats()["total"] == before, "重跑不得生成重复工单"
+    actions = [e["action"] for e in item["events"]]
+    assert "return" in actions and "rerun_still_human" in actions
+    # 回到待接单后可以被下一位坐席接起
+    assert hl.claim(qid, "坐席B")["assignee"] == "坐席B"
+
+
+def test_return_without_original_query_falls_back_to_returned(tmp_db):
+    """缺少原始问题无法重跑时退回旧语义 returned，工单不卡死。"""
+    from src import human_loop as hl
+
+    qid = hl.enqueue(0, "T-H2C", "", "", "UNKNOWN")
     assert hl.return_to_ai(qid, "坐席A", "信息不足")["status"] == "returned"
     assert hl.claim(qid, "坐席B")["assignee"] == "坐席B"
 
@@ -222,7 +257,7 @@ def test_human_api_accepts_json_body(tmp_db):
     from src.human_loop import enqueue
 
     qid = enqueue(0, "T-JSON-1", "退款多久到账", "退款售后", "LOW_CONFIDENCE")
-    qid2 = enqueue(0, "T-JSON-2", "快递没更新", "物流异常", "LOW_CONFIDENCE")
+    qid2 = enqueue(0, "T-JSON-2", "我要投诉，必须赔我 500 元", "其他", "POLICY_RISK")
 
     with TestClient(app) as client:
         r = client.post(f"/human/queue/{qid}/claim", json={"assignee": "agent-01"})
@@ -234,12 +269,14 @@ def test_human_api_accepts_json_body(tmp_db):
         assert r.status_code == 200, r.text
         assert r.json()["item"]["status"] == "resolved"
 
+        # 退回重跑：风险承诺类问题 AI 重跑后仍要人工，状态回到待接单
         r = client.post(f"/human/queue/{qid2}/return",
                         json={"actor": "agent-01", "reason": "需重新检索"})
         assert r.status_code == 200, r.text
-        assert r.json()["item"]["status"] == "returned"
+        assert r.json()["item"]["status"] == "pending"
+        assert r.json()["item"]["assignee"] in (None, "")
 
-        # 退回后可再次接单
+        # 回到待接单后可再次被下一位坐席接起
         r = client.post(f"/human/queue/{qid2}/claim", json={"assignee": "agent-02"})
         assert r.status_code == 200 and r.json()["item"]["assignee"] == "agent-02"
 

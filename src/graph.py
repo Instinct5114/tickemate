@@ -253,6 +253,9 @@ def run_ticket(
     history: list[dict] | None = None,
     customer_tier: str | None = None,
     ab_key: str | None = None,
+    persist: bool = True,
+    auto_enqueue: bool = True,
+    rerun_hint: str = "",
 ) -> TicketOut:
     """处理一条工单，返回统一出参。
 
@@ -260,6 +263,15 @@ def run_ticket(
     1. history：客户端持久化的对话历史，跨服务重启也不丢，推荐；
     2. checkpointer：同 thread_id 上一次执行留下的 conversation，作为兜底。
     拿到历史后压成摘要注入 state，分类/草稿节点据此"接着上一轮聊"。
+
+    persist=False 是"影子回放"模式：用于难例修复后的自动复测——按当时保存的
+    上下文（原话、客户、订单、多轮历史）在新配置下重跑一遍，但不写决策快照、
+    不写多轮记忆、不重新入人工队列、不向用户会话发消息。线上已发生的对话不可
+    篡改，验证修复只能靠这种不产生用户可见影响的重放。
+
+    auto_enqueue=False 供人工"退回重跑"使用：重跑后仍转人工时由原工单回到待接单，
+    避免再生成一张重复待办。
+    rerun_hint 是坐席退回时写的处理意见，拼进 history_summary 让模型据此重做。
     """
     sid = thread_id or ticket_id
     graph = get_graph()
@@ -275,15 +287,16 @@ def run_ticket(
     from . import experiment as exp_mod
     from . import prompt_registry as prompt_mod
     assignment = exp_mod.assign(ab_key or ticket_id)
-    if assignment:
+    if assignment and persist:
         metric_inc("tickemate_experiment_assign_total", {
             "experiment": assignment["experiment"], "variant": assignment["variant"],
         })
     # 第⑨项：一次解析三个模板的生效正文；实验变体的 prompt_version 在此真正生效，
     # 不再只是写进 decisions 的标签。节点只读 state，不各自查库。
     prompt_bundle = prompt_mod.resolve_all((assignment or {}).get("prompt_version", ""))
-    metric_inc("tickemate_prompt_version_applied_total",
-               {"prompt_version": prompt_bundle["prompt_version"]})
+    if persist:
+        metric_inc("tickemate_prompt_version_applied_total",
+                   {"prompt_version": prompt_bundle["prompt_version"]})
 
     # 1) 取历史：显式传入优先，否则从 checkpointer 恢复
     prior = history
@@ -297,6 +310,9 @@ def run_ticket(
     prior = [h for h in (prior or []) if isinstance(h, dict) and h.get("content")][-_MAX_HISTORY:]
     prior = [{"role": h.get("role", "user"), "content": mask_pii(h["content"])} for h in prior]
     summary = _history_to_summary(prior)
+    if rerun_hint:
+        hint = rerun_hint.strip()
+        summary = (summary + "\n" if summary else "") + f"坐席退回意见（请据此重新处理）：{hint}"
 
     # 检索专用的历史查询词：只取**客户说过的每一句话，逐条保留**。
     # 多轮里本轮 utterance 常常只是"单号是 A1002"这种碎片，拿它单独去检索
@@ -341,60 +357,67 @@ def run_ticket(
     if draft and (not full_convo or full_convo[-1].get("role") != "assistant"):
         full_convo.append({"role": "assistant", "content": draft})
     full_convo = full_convo[-_MAX_HISTORY:]
-    try:
-        graph.update_state(config, {"conversation": full_convo})
-    except Exception as e:  # noqa: BLE001 - 多轮持久化失败不影响本轮返回
-        log("warning", "多轮对话写回失败，本轮结果仍返回", error=str(e))
+    if persist:
+        try:
+            graph.update_state(config, {"conversation": full_convo})
+        except Exception as e:  # noqa: BLE001 - 多轮持久化失败不影响本轮返回
+            log("warning", "多轮对话写回失败，本轮结果仍返回", error=str(e))
 
     # 客户画像随单返回：客服坐席需要看到"这是谁"才能定处理策略，
     # 与订单信息同属坐席侧边栏的上下文，不属于 Agent 决策链路。
-    metric_inc("tickemate_tickets_total", {
-        "expert": result.get("assigned_expert", "unknown"),
-        "need_human": str(bool(result.get("need_human"))).lower(),
-    })
-    from .metrics import record_ticket_outcome
-    record_ticket_outcome(bool(result.get("need_human")))
+    if persist:
+        metric_inc("tickemate_tickets_total", {
+            "expert": result.get("assigned_expert", "unknown"),
+            "need_human": str(bool(result.get("need_human"))).lower(),
+        })
+        from .metrics import record_ticket_outcome
+        record_ticket_outcome(bool(result.get("need_human")))
 
     usage = [u for u in (result.get("cost_usage") or []) if isinstance(u, dict)]
     cost_tier = result.get("cost_tier") or ("standard" if usage else "rule")
     cost_reasons = list(result.get("cost_reasons") or [])
     cost_report = summarize(usage, tier=cost_tier, reasons=cost_reasons)
-    metric_inc("tickemate_cost_route_total", {"tier": cost_tier})
+    if persist:
+        metric_inc("tickemate_cost_route_total", {"tier": cost_tier})
 
     # 3.5) 决策快照：记录"这次 query 当时是怎么决策的"，供反馈归因与难例沉淀。
     #      这是评测闭环的地基——没有它，反馈只有草稿文本，无法归因到版本/检索/置信度。
     #      写入失败不影响主流程（save_decision 内部已吞异常）。
     decision_id = 0
-    try:
-        from .db import save_cost_events, save_decision
-        decision_id = save_decision(
-            ticket_id=ticket_id,
-            query=content,
-            category=result.get("category", ""),
-            confidence=result.get("confidence", 0.0),
-            assigned_expert=result.get("assigned_expert", ""),
-            kb_sources=[h.get("source", "") for h in (result.get("kb_hits") or [])],
-            draft_reply=draft,
-            need_human=bool(result.get("need_human")),
-            handoff_reason=(result.get("handoff") or {}).get("reason", ""),
-            handoff_reason_code=(result.get("handoff") or {}).get("reason_code", ""),
-            model=settings.model if settings.use_llm else "offline",
-            git_sha=os.getenv("GIT_SHA", "dev"),
-            prompt_version=prompt_bundle["prompt_version"],
-            cost_tier=cost_tier,
-            cost_tokens=cost_report["total_tokens"],
-            cost_cny=cost_report["estimated_cost_cny"],
-            experiment_name=(assignment or {}).get("experiment", ""),
-            variant=(assignment or {}).get("variant", ""),
-        )
-        save_cost_events(decision_id, ticket_id, cost_tier, cost_reasons, usage)
-    except Exception:  # noqa: BLE001 - 埋点失败绝不影响工单返回
-        pass
+    if persist:
+        try:
+            from .db import save_cost_events, save_decision
+            decision_id = save_decision(
+                ticket_id=ticket_id,
+                query=content,
+                category=result.get("category", ""),
+                confidence=result.get("confidence", 0.0),
+                assigned_expert=result.get("assigned_expert", ""),
+                kb_sources=[h.get("source", "") for h in (result.get("kb_hits") or [])],
+                draft_reply=draft,
+                need_human=bool(result.get("need_human")),
+                handoff_reason=(result.get("handoff") or {}).get("reason", ""),
+                handoff_reason_code=(result.get("handoff") or {}).get("reason_code", ""),
+                model=settings.model if settings.use_llm else "offline",
+                git_sha=os.getenv("GIT_SHA", "dev"),
+                prompt_version=prompt_bundle["prompt_version"],
+                cost_tier=cost_tier,
+                cost_tokens=cost_report["total_tokens"],
+                cost_cny=cost_report["estimated_cost_cny"],
+                experiment_name=(assignment or {}).get("experiment", ""),
+                variant=(assignment or {}).get("variant", ""),
+                customer_id=customer_id or "",
+                order_id=order_id or "",
+                history=prior,
+            )
+            save_cost_events(decision_id, ticket_id, cost_tier, cost_reasons, usage)
+        except Exception:  # noqa: BLE001 - 埋点失败绝不影响工单返回
+            pass
 
     # 3.6) 转人工自动入坐席队列（第④项）：与决策快照靠 decision_id 关联，
     #      结单时据此自动回流反馈/难例池。幂等、失败不影响工单返回。
     human_queue_id = 0
-    if result.get("need_human"):
+    if result.get("need_human") and persist and auto_enqueue:
         try:
             from .human_loop import enqueue
             h = result.get("handoff") or {}

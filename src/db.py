@@ -78,6 +78,9 @@ CREATE TABLE IF NOT EXISTS decisions (
     cost_cny      REAL DEFAULT 0,     -- 按单价表估算的费用（元）
     experiment_name TEXT,             -- 灰度/A-B 实验名（第⑧项）
     variant       TEXT,               -- 分流命中的变体名（control/treatment/...）
+    customer_id   TEXT,               -- 回放难例时还原真实上下文用（客户号）
+    order_id      TEXT,               -- 回放难例时还原真实上下文用（订单号）
+    history_json  TEXT,               -- 当轮之前的多轮对话历史（JSON），影子回放用
     created_at    TEXT DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_decisions_query ON decisions(query);
@@ -96,6 +99,16 @@ CREATE TABLE IF NOT EXISTS hard_cases (
     ticket_id     TEXT,
     decision_id   INTEGER,
     resolved      INTEGER DEFAULT 0,  -- 1=已修复（用于观察趋势）
+    thread_id     TEXT,               -- 触发时的会话号，回放时用同一上下文
+    human_reply   TEXT,               -- 当时人工最终回复，作为复测对照基准
+    ai_draft      TEXT,               -- 当时 AI 草稿，便于前后对比
+    prompt_version TEXT,              -- 触发时的生效 Prompt 版本
+    resolved_by   TEXT,               -- manual / auto（自动复测通过）
+    resolved_at   TEXT,
+    resolved_note TEXT,               -- 修复依据/自动复测结论
+    last_check_at TEXT,               -- 最近一次服务端回放复测时间
+    last_check_env TEXT,              -- 最近复测时的配置指纹（版本未变不重复跑）
+    last_check_result TEXT,           -- 最近复测结论（自然语言）
     created_at    TEXT DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_hard_cases_resolved ON hard_cases(resolved);
@@ -391,8 +404,26 @@ def init_db(reset: bool = False) -> None:
             ("cost_cny", "ALTER TABLE decisions ADD COLUMN cost_cny REAL DEFAULT 0"),
             ("experiment_name", "ALTER TABLE decisions ADD COLUMN experiment_name TEXT"),
             ("variant", "ALTER TABLE decisions ADD COLUMN variant TEXT"),
+            ("customer_id", "ALTER TABLE decisions ADD COLUMN customer_id TEXT"),
+            ("order_id", "ALTER TABLE decisions ADD COLUMN order_id TEXT"),
+            ("history_json", "ALTER TABLE decisions ADD COLUMN history_json TEXT"),
         ):
             if col not in dec_cols:
+                cur.execute(ddl)
+        hc_cols = {r["name"] for r in cur.execute("PRAGMA table_info(hard_cases)").fetchall()}
+        for col, ddl in (
+            ("thread_id", "ALTER TABLE hard_cases ADD COLUMN thread_id TEXT"),
+            ("human_reply", "ALTER TABLE hard_cases ADD COLUMN human_reply TEXT"),
+            ("ai_draft", "ALTER TABLE hard_cases ADD COLUMN ai_draft TEXT"),
+            ("prompt_version", "ALTER TABLE hard_cases ADD COLUMN prompt_version TEXT"),
+            ("resolved_by", "ALTER TABLE hard_cases ADD COLUMN resolved_by TEXT"),
+            ("resolved_at", "ALTER TABLE hard_cases ADD COLUMN resolved_at TEXT"),
+            ("resolved_note", "ALTER TABLE hard_cases ADD COLUMN resolved_note TEXT"),
+            ("last_check_at", "ALTER TABLE hard_cases ADD COLUMN last_check_at TEXT"),
+            ("last_check_env", "ALTER TABLE hard_cases ADD COLUMN last_check_env TEXT"),
+            ("last_check_result", "ALTER TABLE hard_cases ADD COLUMN last_check_result TEXT"),
+        ):
+            if col not in hc_cols:
                 cur.execute(ddl)
         fb_cols = {r["name"] for r in cur.execute("PRAGMA table_info(feedback)").fetchall()}
         for col, ddl in (
@@ -554,21 +585,31 @@ def save_decision(
     cost_cny: float = 0.0,
     experiment_name: str = "",
     variant: str = "",
+    customer_id: str = "",
+    order_id: str = "",
+    history: list[dict] | None = None,
 ) -> int:
-    """落一条决策快照。失败绝不影响主流程——这是可观测性，不是业务。"""
+    """落一条决策快照。失败绝不影响主流程——这是可观测性，不是业务。
+
+    customer_id / order_id / history 为"影子回放"保留真实上下文：
+    难例修复验证要用当时同一客户、同一订单、同一段多轮历史重跑，
+    而不是让运营去门户把问题重新敲一遍（线上用户不会给你第二次提问机会）。
+    """
     try:
         with get_conn() as conn:
             cur = conn.execute(
                 "INSERT INTO decisions(ticket_id, query, category, confidence,"
                 " assigned_expert, kb_sources, draft_reply, need_human, handoff_reason,"
                 " handoff_reason_code, model, git_sha, prompt_version,"
-                " cost_tier, cost_tokens, cost_cny, experiment_name, variant)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " cost_tier, cost_tokens, cost_cny, experiment_name, variant,"
+                " customer_id, order_id, history_json)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (ticket_id, query, category, confidence, assigned_expert,
                  _json.dumps(kb_sources or [], ensure_ascii=False), draft_reply,
                  int(need_human), handoff_reason, handoff_reason_code,
                  model, git_sha, prompt_version, cost_tier, cost_tokens, cost_cny,
-                 experiment_name, variant),
+                 experiment_name, variant, customer_id or "", order_id or "",
+                 _json.dumps(history or [], ensure_ascii=False)),
             )
             return int(cur.lastrowid or 0)
     except Exception:  # noqa: BLE001 - 快照写入失败不该让工单处理失败
@@ -631,6 +672,7 @@ def save_feedback_with_context(
     if not adopted:
         reasons.append("discarded")
     source = ""
+    prompt_version = ""
     decision_conf = 1.0
     if decision_id:
         d = get_decision(decision_id)
@@ -642,6 +684,7 @@ def save_feedback_with_context(
                 reasons.append("low_confidence")
             srcs = d.get("kb_sources") or []
             source = srcs[0] if srcs else ""
+            prompt_version = d.get("prompt_version") or ""
 
     hard_case_id = 0
     if reasons:
@@ -649,6 +692,8 @@ def save_feedback_with_context(
             query=query or (ai_draft[:120] if ai_draft else ticket_id),
             source=source, category=category, reason="+".join(dict.fromkeys(reasons)),
             ticket_id=ticket_id, decision_id=decision_id or 0,
+            thread_id=ticket_id, human_reply=human_reply, ai_draft=ai_draft,
+            prompt_version=prompt_version,
         )
     return {
         "feedback_id": fid,
@@ -659,7 +704,8 @@ def save_feedback_with_context(
 
 
 def add_hard_case(query: str, source: str = "", category: str = "", reason: str = "",
-                  ticket_id: str = "", decision_id: int = 0) -> int:
+                  ticket_id: str = "", decision_id: int = 0, thread_id: str = "",
+                  human_reply: str = "", ai_draft: str = "", prompt_version: str = "") -> int:
     """往难例池加一条。去重：同 query + 同 reason 不重复入池。"""
     with get_conn() as conn:
         exists = conn.execute(
@@ -669,9 +715,11 @@ def add_hard_case(query: str, source: str = "", category: str = "", reason: str 
         if exists:
             return int(exists["id"])
         cur = conn.execute(
-            "INSERT INTO hard_cases(query, source, category, reason, ticket_id, decision_id)"
-            " VALUES (?,?,?,?,?,?)",
-            (query, source, category, reason, ticket_id, decision_id),
+            "INSERT INTO hard_cases(query, source, category, reason, ticket_id, decision_id,"
+            " thread_id, human_reply, ai_draft, prompt_version)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (query, source, category, reason, ticket_id, decision_id,
+             thread_id or ticket_id, human_reply, ai_draft, prompt_version),
         )
         return int(cur.lastrowid or 0)
 
@@ -685,25 +733,44 @@ def list_hard_cases(include_resolved: bool = False, limit: int = 200) -> list[di
     return [dict(r) for r in rows]
 
 
-def resolve_hard_case(case_id: int, resolved: bool = True) -> bool:
+def resolve_hard_case(case_id: int, resolved: bool = True, by: str = "manual",
+                      note: str = "") -> bool:
+    """关闭/重开难例。by 区分人工确认与自动复测通过，便于回答"这条到底修没修"。"""
     with get_conn() as conn:
-        cur = conn.execute("UPDATE hard_cases SET resolved=? WHERE id=?",
-                           (int(resolved), case_id))
+        if resolved:
+            cur = conn.execute(
+                "UPDATE hard_cases SET resolved=1, resolved_by=?, resolved_at=CURRENT_TIMESTAMP,"
+                " resolved_note=? WHERE id=?",
+                (by or "manual", note or "", case_id),
+            )
+        else:
+            cur = conn.execute(
+                "UPDATE hard_cases SET resolved=0, resolved_by=NULL, resolved_at=NULL,"
+                " resolved_note=NULL WHERE id=?",
+                (case_id,),
+            )
         return cur.rowcount > 0
 
 
 def hard_case_stats() -> dict:
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT reason, resolved, COUNT(*) AS n FROM hard_cases GROUP BY reason, resolved"
+            "SELECT reason, resolved, resolved_by, COUNT(*) AS n FROM hard_cases"
+            " GROUP BY reason, resolved, resolved_by"
         ).fetchall()
     total = sum(r["n"] for r in rows)
     open_n = sum(r["n"] for r in rows if not r["resolved"])
+    by_reason: dict[str, int] = {}
+    for r in rows:
+        by_reason[r["reason"]] = by_reason.get(r["reason"], 0) + r["n"]
     return {
         "total": total,
         "open": open_n,
         "resolved": total - open_n,
-        "by_reason": {r["reason"]: r["n"] for r in rows},
+        "auto_resolved": sum(r["n"] for r in rows if r["resolved"] and r["resolved_by"] == "auto"),
+        "manual_resolved": sum(r["n"] for r in rows
+                               if r["resolved"] and r["resolved_by"] != "auto"),
+        "by_reason": by_reason,
     }
 
 
