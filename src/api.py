@@ -475,13 +475,32 @@ def set_feedback_adopted(feedback_id: int, adopted: bool, _=Depends(guard)) -> d
     return {"ok": True, "feedback_id": feedback_id, "adopted": adopted}
 
 
+def _readable_hard_case_error(fn):
+    """评测/难例接口出错时给出中文原因，不让前端只看到裸 Internal Server Error。"""
+    from functools import wraps
+
+    @wraps(fn)
+    def _wrapper(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except HTTPException:
+            raise
+        except Exception as e:  # noqa: BLE001 - 统一转译并记录堆栈线索
+            log("error", "评测与难例接口失败", endpoint=fn.__name__, error=str(e))
+            raise HTTPException(status_code=500,
+                                detail=f"评测与难例处理失败（{fn.__name__}）：{e}") from e
+    return _wrapper
+
+
 @app.get("/feedback/stats")
+@_readable_hard_case_error
 def feedback_overview() -> dict:
     """反馈闭环看板：总量/采纳率/分类分布。"""
     return feedback_stats()
 
 
 @app.get("/feedback/stats/by-version")
+@_readable_hard_case_error
 def feedback_by_version() -> dict:
     """按构建版本归因：采纳率/改写幅度/转人工率。回答"这次改动有没有变好"。"""
     return feedback_stats_by_version()
@@ -529,12 +548,14 @@ def cost_roi_api(days: int = 7) -> dict:
 
 
 @app.get("/hard-cases")
+@_readable_hard_case_error
 def hard_cases(include_resolved: bool = False, limit: int = 200) -> dict:
     """难例池：线上真实 query 中 Agent 没做好的样本，按 reason 分类。"""
     return {"stats": hard_case_stats(), "cases": list_hard_cases(include_resolved, limit)}
 
 
 @app.post("/hard-cases")
+@_readable_hard_case_error
 def add_hard_case_api(query: str, source: str = "", category: str = "",
                       reason: str = "manual", _=Depends(guard)) -> dict:
     """手动往难例池加一条（对抗难例/人工标注）。"""
@@ -543,6 +564,7 @@ def add_hard_case_api(query: str, source: str = "", category: str = "",
 
 
 @app.patch("/hard-cases/{case_id}/resolve")
+@_readable_hard_case_error
 def resolve_hard_case_api(case_id: int, resolved: bool = True, note: str = "",
                           _=Depends(guard)) -> dict:
     """人工确认修复 / 重新打开难例。自动复测见 POST /hard-cases/recheck。"""
@@ -554,6 +576,7 @@ def resolve_hard_case_api(case_id: int, resolved: bool = True, note: str = "",
 
 
 @app.post("/hard-cases/recheck")
+@_readable_hard_case_error
 def hard_cases_recheck(limit: int = 10, force: bool = False,
                        _=Depends(guard)) -> dict:
     """服务端影子回放复测未解决难例（修复后自动收敛，不依赖人工点按钮）。
@@ -663,7 +686,7 @@ def human_resolve(queue_id: int, resolution: str = "", actor: str = "",
 @app.post("/human/queue/{queue_id}/return")
 def human_return(queue_id: int, actor: str = "", reason: str = "",
                  body: Optional[HumanActionIn] = None, _=Depends(guard)) -> dict:
-    """退回待重跑（不自动重跑，避免无人兜底时无限循环）。"""
+    """退回重跑：立即用当前配置重跑 AI；解决了就回填用户对话，未解决则回到待处置队列。"""
     actor = _body_value(actor, body, "actor", "")
     reason = _body_value(reason, body, "reason", "")
     try:

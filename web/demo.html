@@ -528,17 +528,17 @@ label.chk input{width:auto;margin:0}
               <button class="iconbtn sm" id="btn-hard-recheck">服务端复测未修复</button>
             </div>
           </div>
-          <div class="hint" style="padding:9px 16px 0;margin:0">修复验证在服务端用当时的真实对话上下文自动回放，不改写用户会话，也不需要在用户门户重演</div>
+          <div class="hint" style="padding:9px 16px 0;margin:0">点「服务端复测未修复」会用当时保存的真实对话上下文在后台回放，通过即自动关闭，不改写用户会话、也无需在门户重演；「标记修复」只是人工兜底确认，不做回放验证</div>
           <div class="hard-list" id="hard-list"></div>
         </div>
         <div class="grid g-2" style="margin-top:14px">
-          <div class="card fold" id="fb-overview-card">
+          <div class="card fold open" id="fb-overview-card">
             <div class="card-head fold-head" onclick="this.parentElement.classList.toggle('open')">
               <h2>反馈总览</h2><span class="desc">点击展开 / 收起</span>
             </div>
             <div class="fold-body"><div class="card-body" id="fb-overview"></div></div>
           </div>
-          <div class="card fold" id="fb-version-card">
+          <div class="card fold open" id="fb-version-card">
             <div class="card-head fold-head" onclick="this.parentElement.classList.toggle('open')">
               <h2>按版本效果对比</h2><span class="desc">点击展开 / 收起</span>
             </div>
@@ -763,7 +763,11 @@ async function api(path, opts={}){
     if(expired) forceLogin();  // 任意请求 401 都回登录页，不只整页刷新
     const detail = (data && typeof data==='object') ? (data.detail ?? data) : data;
     const prefix = expired ? '401 会话失效，请重新登录：' : '';
-    throw new Error(prefix + errText(detail, r.statusText));
+    const raw = errText(detail, r.statusText);
+    const msg = (r.status===500 && /internal server error/i.test(raw))
+      ? '服务端处理失败，请查看服务日志定位具体原因（若为旧数据库，重启服务会自动补齐缺失列）'
+      : raw;
+    throw new Error(prefix + msg);
   }
   return data;
 }
@@ -1296,45 +1300,77 @@ $('kb-filter').onchange=()=>renderKbRows(kbRows);
 $('kb-reindex').onclick=async()=>{ try{ await post('/kb/reindex'); toast('索引已重建','ok'); await loadKb(); }catch(e){ toast(e.message,'err'); } };
 
 /* ---------------- 评测与难例 ---------------- */
-let evalAutoChecking=false;
-async function loadEval(auto=true){
-  try{
-    const withResolved=$('hard-show-resolved')&&$('hard-show-resolved').checked;
-    const [fb,ver,hc]=await Promise.all([
-      api('/feedback/stats'),api('/feedback/stats/by-version'),
-      api('/hard-cases?include_resolved='+(withResolved?'true':'false'))
-    ]);
-    const hs=hc.stats||{};
-    $('eval-kpis').innerHTML=statCard('反馈总量',fb.total??'—','人工改写回写','')
-      +statCard('采纳率',fmt((fb.adopt_rate??0)*100,1)+'%','采纳 '+fmt(fb.adopted,0)+' 条','ok')
-      +statCard('难例未解决',hs.open??'—','总计 '+fmt(hs.total,0)+' 条','warn')
-      +statCard('难例已修复',hs.resolved??'—','自动验证 '+fmt(hs.auto_resolved,0)+' / 人工 '+fmt(hs.manual_resolved,0),'ok');
-    $('fb-overview').innerHTML='<div class="jsonbox">'+esc(jsonText(fb))+'</div>';
-    $('fb-version').innerHTML='<div class="jsonbox">'+esc(jsonText(ver))+'</div>';
-    $('hard-stats').textContent=`未解决 ${hs.open??'—'} / 总计 ${hs.total??(hc.cases||[]).length} 条`;
-    renderHardList(hc.cases||[]);
-    if(auto&&!evalAutoChecking){
-      evalAutoChecking=true;
-      try{
-        const rc=await post('/hard-cases/recheck?limit=10',{});
-        if(rc&&rc.checked>0){
-          toast(rc.fixed>0?`自动复测 ${rc.checked} 条，确认修复 ${rc.fixed} 条`:`自动复测 ${rc.checked} 条，仍待修复`,'ok');
-          evalAutoChecking=false;
-          return loadEval(false);
-        }
-      }catch(e){ /* 自动复测失败不打断页面 */ }
-      finally{ evalAutoChecking=false; }
-    }
-  }catch(e){ toast(e.message,'err'); }
+let evalAutoChecking=false, evalFb=null, evalStats=null;
+function evalErrBox(msg){ return '<div class="note" style="color:var(--danger)">加载失败：'+esc(plain(msg))+'</div>'; }
+function renderEvalKpis(){
+  const fb=evalFb||{}, hs=evalStats||{};
+  $('eval-kpis').innerHTML=statCard('反馈总量',fb.error?'—':(fb.total??'—'),fb.error?'加载失败':'人工改写回写','')
+    +statCard('采纳率',fb.error?'—':fmt((fb.adopt_rate??0)*100,1)+'%',fb.error?'加载失败':'采纳 '+fmt(fb.adopted,0)+' 条','ok')
+    +statCard('难例未解决',hs.error?'—':(hs.open??'—'),hs.error?'加载失败':'总计 '+fmt(hs.total,0)+' 条','warn')
+    +statCard('难例已修复',hs.error?'—':(hs.resolved??'—'),hs.error?'加载失败':'自动验证 '+fmt(hs.auto_resolved,0)+' / 人工 '+fmt(hs.manual_resolved,0),'ok');
 }
-const HARD_REASON_LABEL={rewritten:'人工大幅改写',discarded:'草稿被弃用',escalated:'已转人工',low_confidence:'分类置信度低'};
+async function loadHardCases(withResolved){
+  try{
+    const hc=await api('/hard-cases?include_resolved='+(withResolved?'true':'false'));
+    evalStats=hc.stats||{};
+    $('hard-stats').textContent=`未解决 ${evalStats.open??'—'} / 总计 ${evalStats.total??(hc.cases||[]).length} 条`;
+    renderHardList(hc.cases||[]);
+  }catch(e){
+    evalStats={error:e.message};
+    $('hard-stats').textContent='加载失败';
+    $('hard-list').innerHTML=evalErrBox(e.message);
+  }
+  renderEvalKpis();
+}
+async function loadFeedbackOverview(){
+  try{
+    const fb=await api('/feedback/stats'); evalFb=fb;
+    const cats=Object.entries(fb.by_category||{}).map(([k,v])=>esc(plain(k))+' '+fmt(v,0)+' 条').join('，');
+    $('fb-overview').innerHTML='<div>共收到 <b>'+fmt(fb.total,0)+'</b> 条人工改写反馈，其中 <b>'+fmt(fb.adopted,0)+'</b> 条被采纳为后续优化素材，采纳率 <b>'+fmt((fb.adopt_rate||0)*100,1)+'%</b>。'
+      +(cats?'<div style="margin-top:6px;color:var(--muted)">按分类分布：'+cats+'</div>':'<div style="margin-top:6px;color:var(--muted)">暂无分类分布数据。</div>')+'</div>';
+  }catch(e){
+    evalFb={error:e.message};
+    $('fb-overview').innerHTML=evalErrBox(e.message);
+  }
+  renderEvalKpis();
+}
+async function loadVersionCompare(){
+  try{
+    const ver=await api('/feedback/stats/by-version');
+    const rows=Object.entries(ver||{});
+    if(!rows.length){
+      $('fb-version').innerHTML='<div class="empty" style="padding:18px 10px">暂无按版本归因的数据。工单处理并回流人工反馈后，这里会显示各版本的采纳率、平均改写幅度与转人工率。</div>';
+      return;
+    }
+    $('fb-version').innerHTML=rows.map(([sha,v])=>'<div style="margin-bottom:8px">构建版本 <b>'+esc(plain(sha))+'</b>：决策样本 '+fmt(v.decisions,0)+' 条，人工反馈 '+fmt(v.n,0)+' 条，采纳率 '+fmt((v.adopt_rate||0)*100,1)+'%，平均改写幅度 '+fmt((v.avg_edit_ratio||0)*100,1)+'%，转人工率 '+fmt((v.escalate_rate||0)*100,1)+'%。</div>').join('');
+  }catch(e){ $('fb-version').innerHTML=evalErrBox(e.message); }
+}
+async function loadEval(auto=true){
+  const withResolved=$('hard-show-resolved')&&$('hard-show-resolved').checked;
+  await Promise.all([loadHardCases(withResolved),loadFeedbackOverview(),loadVersionCompare()]);
+  if(auto&&!evalAutoChecking){
+    evalAutoChecking=true;
+    try{
+      const rc=await post('/hard-cases/recheck?limit=10',{});
+      if(rc&&rc.checked>0){
+        toast(rc.fixed>0?`自动复测 ${rc.checked} 条，确认修复 ${rc.fixed} 条`:`自动复测 ${rc.checked} 条，仍待修复`,'ok');
+        await loadEval(false);
+      }
+    }catch(e){ /* 自动复测失败不打断页面，错误已在难例列表中体现 */ }
+    finally{ evalAutoChecking=false; }
+  }
+}
+const HARD_REASON_LABEL={rewritten:'人工大幅改写',discarded:'草稿被弃用',escalated:'已转人工',low_confidence:'分类置信度低',interview_probe:'演示探针'};
 function hardReasonLabel(reason){
   const parts=String(reason||'').split('+').filter(Boolean);
   return parts.map(x=>HARD_REASON_LABEL[x]||x).join(' · ')||'未标注原因';
 }
 function renderHardList(cases){
   const box=$('hard-list');
-  if(!cases.length){ box.innerHTML='<div class="empty">难例池为空</div>'; return; }
+  if(!cases.length){
+    box.innerHTML='<div class="empty">难例池为空。只有当人工坐席大幅改写草稿、弃用草稿，或该工单转人工、分类置信度偏低时，系统才会把这条真实对话自动沉淀到这里，供后续回归验证。</div>';
+    return;
+  }
   box.innerHTML=cases.map(c=>{
     const tags=[pill(plain(hardReasonLabel(c.reason)),'amber')];
     if(c.resolved){
@@ -1345,7 +1381,8 @@ function renderHardList(cases){
     if(c.category) meta.push('分类：'+esc(plain(c.category)));
     if(c.source) meta.push('来源：'+esc(sourceLabel(c.source)));
     if(c.ticket_id) meta.push('工单：'+esc(c.ticket_id));
-    if(c.resolved_at) meta.push('修复时间：'+esc(c.resolved_at));
+    if(c.prompt_version) meta.push('当时版本：'+esc(plain(c.prompt_version)));
+    if(c.resolved_at) meta.push('修复时间：'+esc(String(c.resolved_at).slice(0,19)));
     const check=(c.resolved_note||c.last_check_result||'').trim();
     return `<div class="hard-item">
       <div>

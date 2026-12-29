@@ -85,3 +85,18 @@ def test_kb_sources_lists_unregistered_markdown_sources():
     assert unregistered, "应存在未登记来源（未登记按默认生效，但页面要有登记入口）"
     assert all(x["status"] == "unregistered" and x["version"] is None for x in unregistered)
     assert any(x["chars"] > 0 for x in data["sources"])
+
+
+def test_hard_case_endpoints_return_readable_error(monkeypatch):
+    """接口异常时必须给出中文原因，不能让前端只看到裸 Internal Server Error。"""
+    import src.api as api_mod
+
+    def broken(*_a, **_kw):
+        raise RuntimeError("column \"resolved_by\" does not exist")
+
+    monkeypatch.setattr(api_mod, "hard_case_stats", broken)
+    r = client.get("/hard-cases")
+    assert r.status_code == 500
+    detail = r.json()["detail"]
+    assert "难例" in detail and "resolved_by" in detail
+    assert "Internal Server Error" not in detail

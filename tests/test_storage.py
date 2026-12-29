@@ -76,6 +76,36 @@ def test_postgres_schema_covers_all_tables():
     assert "PRAGMA" not in POSTGRES_SCHEMA
 
 
+def test_postgres_schema_matches_shared_migration_columns():
+    """本地 SQLite 正常、生产 PG 报列不存在，就是这份清单漂移造成的。"""
+    from src.db import (DECISION_MIGRATIONS, FEEDBACK_MIGRATIONS,
+                        HARD_CASE_MIGRATIONS)
+    from src.storage import POSTGRES_SCHEMA
+
+    for table, cols in (("decisions", DECISION_MIGRATIONS),
+                        ("hard_cases", HARD_CASE_MIGRATIONS),
+                        ("feedback", FEEDBACK_MIGRATIONS)):
+        for col, _ddl in cols:
+            assert f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} " in POSTGRES_SCHEMA, \
+                f"PG 迁移缺列 {table}.{col}"
+
+
+def test_sqlite_migrate_columns_is_idempotent(tmp_path):
+    import sqlite3
+    from src.db import migrate_columns
+
+    conn = sqlite3.connect(tmp_path / "old.db")
+    for table in ("decisions", "hard_cases", "feedback"):
+        conn.execute(f"CREATE TABLE {table}(id INTEGER PRIMARY KEY)")
+    migrate_columns(conn.cursor(), "sqlite")
+    migrate_columns(conn.cursor(), "sqlite")  # 幂等
+    conn.commit()
+    for table in ("decisions", "hard_cases", "feedback"):
+        cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        assert len(cols) > 1
+    conn.close()
+
+
 # ------------------------------------------------------------------ PG 包装与注入
 
 class _FakePgCursor:

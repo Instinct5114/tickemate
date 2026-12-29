@@ -113,6 +113,7 @@ CREATE TABLE IF NOT EXISTS feedback (
     category     TEXT, adopted INTEGER DEFAULT 1,
     created_at   TIMESTAMPTZ DEFAULT NOW()
 );
+ALTER TABLE feedback ADD COLUMN IF NOT EXISTS adopted INTEGER DEFAULT 1;
 ALTER TABLE feedback ADD COLUMN IF NOT EXISTS decision_id INTEGER;
 ALTER TABLE feedback ADD COLUMN IF NOT EXISTS query TEXT;
 ALTER TABLE feedback ADD COLUMN IF NOT EXISTS edit_ratio REAL DEFAULT 0;
@@ -126,11 +127,15 @@ CREATE TABLE IF NOT EXISTS decisions (
     experiment_name TEXT, variant TEXT,
     created_at   TIMESTAMPTZ DEFAULT NOW()
 );
+ALTER TABLE decisions ADD COLUMN IF NOT EXISTS handoff_reason_code TEXT;
 ALTER TABLE decisions ADD COLUMN IF NOT EXISTS cost_tier TEXT;
 ALTER TABLE decisions ADD COLUMN IF NOT EXISTS cost_tokens INTEGER DEFAULT 0;
 ALTER TABLE decisions ADD COLUMN IF NOT EXISTS cost_cny REAL DEFAULT 0;
 ALTER TABLE decisions ADD COLUMN IF NOT EXISTS experiment_name TEXT;
 ALTER TABLE decisions ADD COLUMN IF NOT EXISTS variant TEXT;
+ALTER TABLE decisions ADD COLUMN IF NOT EXISTS customer_id TEXT;
+ALTER TABLE decisions ADD COLUMN IF NOT EXISTS order_id TEXT;
+ALTER TABLE decisions ADD COLUMN IF NOT EXISTS history_json TEXT;
 CREATE INDEX IF NOT EXISTS idx_decisions_query ON decisions(query);
 CREATE INDEX IF NOT EXISTS idx_decisions_sha ON decisions(git_sha);
 CREATE INDEX IF NOT EXISTS idx_decisions_time ON decisions(created_at);
@@ -140,6 +145,16 @@ CREATE TABLE IF NOT EXISTS hard_cases (
     reason TEXT, ticket_id TEXT, decision_id INTEGER, resolved INTEGER DEFAULT 0,
     created_at   TIMESTAMPTZ DEFAULT NOW()
 );
+ALTER TABLE hard_cases ADD COLUMN IF NOT EXISTS thread_id TEXT;
+ALTER TABLE hard_cases ADD COLUMN IF NOT EXISTS human_reply TEXT;
+ALTER TABLE hard_cases ADD COLUMN IF NOT EXISTS ai_draft TEXT;
+ALTER TABLE hard_cases ADD COLUMN IF NOT EXISTS prompt_version TEXT;
+ALTER TABLE hard_cases ADD COLUMN IF NOT EXISTS resolved_by TEXT;
+ALTER TABLE hard_cases ADD COLUMN IF NOT EXISTS resolved_at TEXT;
+ALTER TABLE hard_cases ADD COLUMN IF NOT EXISTS resolved_note TEXT;
+ALTER TABLE hard_cases ADD COLUMN IF NOT EXISTS last_check_at TEXT;
+ALTER TABLE hard_cases ADD COLUMN IF NOT EXISTS last_check_env TEXT;
+ALTER TABLE hard_cases ADD COLUMN IF NOT EXISTS last_check_result TEXT;
 CREATE INDEX IF NOT EXISTS idx_hard_cases_resolved ON hard_cases(resolved);
 
 CREATE TABLE IF NOT EXISTS cost_events (

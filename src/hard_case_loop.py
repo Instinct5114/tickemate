@@ -37,8 +37,11 @@ def current_env() -> str:
         active = pm.active_versions()
     except Exception:  # noqa: BLE001 - 指纹失败降级为无 prompt 信息，不阻断复测
         active = {}
-    events = audit_log(limit=1)
-    audit_id = events[0]["id"] if events else 0
+    try:
+        events = audit_log(limit=1)
+        audit_id = events[0]["id"] if events else 0
+    except Exception:  # noqa: BLE001 - 注册表审计异常不影响难例复测
+        audit_id = 0
     kb_sig: list[str] = []
     kb_dir = settings.kb_dir
     if os.path.isdir(kb_dir):

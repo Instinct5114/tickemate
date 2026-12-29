@@ -364,6 +364,58 @@ def get_conn() -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+# 双后端共享的轻量列迁移清单：新增列时只改这里，SQLite 与 PostgreSQL
+# 启动时都执行，避免"本地正常、生产 500"的 schema 漂移。
+DECISION_MIGRATIONS: tuple[tuple[str, str], ...] = (
+    ("handoff_reason_code", "TEXT"),
+    ("cost_tier", "TEXT"),
+    ("cost_tokens", "INTEGER DEFAULT 0"),
+    ("cost_cny", "REAL DEFAULT 0"),
+    ("experiment_name", "TEXT"),
+    ("variant", "TEXT"),
+    ("customer_id", "TEXT"),
+    ("order_id", "TEXT"),
+    ("history_json", "TEXT"),
+)
+HARD_CASE_MIGRATIONS: tuple[tuple[str, str], ...] = (
+    ("thread_id", "TEXT"),
+    ("human_reply", "TEXT"),
+    ("ai_draft", "TEXT"),
+    ("prompt_version", "TEXT"),
+    ("resolved_by", "TEXT"),
+    ("resolved_at", "TEXT"),
+    ("resolved_note", "TEXT"),
+    ("last_check_at", "TEXT"),
+    ("last_check_env", "TEXT"),
+    ("last_check_result", "TEXT"),
+)
+FEEDBACK_MIGRATIONS: tuple[tuple[str, str], ...] = (
+    ("adopted", "INTEGER DEFAULT 1"),
+    ("decision_id", "INTEGER"),
+    ("query", "TEXT"),
+    ("edit_ratio", "REAL DEFAULT 0"),
+)
+
+
+def migrate_columns(cur, dialect: str = "sqlite") -> None:
+    """补齐新旧库之间新增的列（幂等）。PG 用 ADD COLUMN IF NOT EXISTS。"""
+    tables = (
+        ("decisions", DECISION_MIGRATIONS),
+        ("hard_cases", HARD_CASE_MIGRATIONS),
+        ("feedback", FEEDBACK_MIGRATIONS),
+    )
+    if dialect == "postgres":
+        for table, cols in tables:
+            for col, ddl in cols:
+                cur.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} {ddl}")
+        return
+    for table, cols in tables:
+        present = {r[1] for r in cur.execute(f"PRAGMA table_info({table})").fetchall()}
+        for col, ddl in cols:
+            if col not in present:
+                cur.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+
+
 def init_db(reset: bool = False) -> None:
     """建表并灌入种子数据。幂等，可反复执行。
 
@@ -372,6 +424,8 @@ def init_db(reset: bool = False) -> None:
     from .storage import init_postgres_db, resolve_backend, seed_postgres_data
     if resolve_backend() == "postgres":
         init_postgres_db(reset=reset)
+        with get_conn() as conn:
+            migrate_columns(conn.cursor(), "postgres")
         seed_postgres_data(SEED_CUSTOMERS, SEED_ORDERS, SEED_TICKETS, _seed_date)
         from .prompt_registry import bootstrap_builtin
         bootstrap_builtin()
@@ -394,46 +448,8 @@ def init_db(reset: bool = False) -> None:
         # 内置 prompt 基线登记（第⑨项）：复用同一事务，幂等
         from .prompt_registry import bootstrap_builtin
         bootstrap_builtin(cur)
-        # 轻量迁移：旧库可能没有下列列，补上（幂等）
-        dec_cols = {r["name"] for r in cur.execute("PRAGMA table_info(decisions)").fetchall()}
-        if "handoff_reason_code" not in dec_cols:
-            cur.execute("ALTER TABLE decisions ADD COLUMN handoff_reason_code TEXT")
-        for col, ddl in (
-            ("cost_tier", "ALTER TABLE decisions ADD COLUMN cost_tier TEXT"),
-            ("cost_tokens", "ALTER TABLE decisions ADD COLUMN cost_tokens INTEGER DEFAULT 0"),
-            ("cost_cny", "ALTER TABLE decisions ADD COLUMN cost_cny REAL DEFAULT 0"),
-            ("experiment_name", "ALTER TABLE decisions ADD COLUMN experiment_name TEXT"),
-            ("variant", "ALTER TABLE decisions ADD COLUMN variant TEXT"),
-            ("customer_id", "ALTER TABLE decisions ADD COLUMN customer_id TEXT"),
-            ("order_id", "ALTER TABLE decisions ADD COLUMN order_id TEXT"),
-            ("history_json", "ALTER TABLE decisions ADD COLUMN history_json TEXT"),
-        ):
-            if col not in dec_cols:
-                cur.execute(ddl)
-        hc_cols = {r["name"] for r in cur.execute("PRAGMA table_info(hard_cases)").fetchall()}
-        for col, ddl in (
-            ("thread_id", "ALTER TABLE hard_cases ADD COLUMN thread_id TEXT"),
-            ("human_reply", "ALTER TABLE hard_cases ADD COLUMN human_reply TEXT"),
-            ("ai_draft", "ALTER TABLE hard_cases ADD COLUMN ai_draft TEXT"),
-            ("prompt_version", "ALTER TABLE hard_cases ADD COLUMN prompt_version TEXT"),
-            ("resolved_by", "ALTER TABLE hard_cases ADD COLUMN resolved_by TEXT"),
-            ("resolved_at", "ALTER TABLE hard_cases ADD COLUMN resolved_at TEXT"),
-            ("resolved_note", "ALTER TABLE hard_cases ADD COLUMN resolved_note TEXT"),
-            ("last_check_at", "ALTER TABLE hard_cases ADD COLUMN last_check_at TEXT"),
-            ("last_check_env", "ALTER TABLE hard_cases ADD COLUMN last_check_env TEXT"),
-            ("last_check_result", "ALTER TABLE hard_cases ADD COLUMN last_check_result TEXT"),
-        ):
-            if col not in hc_cols:
-                cur.execute(ddl)
-        fb_cols = {r["name"] for r in cur.execute("PRAGMA table_info(feedback)").fetchall()}
-        for col, ddl in (
-            ("adopted", "ALTER TABLE feedback ADD COLUMN adopted INTEGER DEFAULT 1"),
-            ("decision_id", "ALTER TABLE feedback ADD COLUMN decision_id INTEGER"),
-            ("query", "ALTER TABLE feedback ADD COLUMN query TEXT"),
-            ("edit_ratio", "ALTER TABLE feedback ADD COLUMN edit_ratio REAL DEFAULT 0"),
-        ):
-            if col not in fb_cols:
-                cur.execute(ddl)
+        # 轻量迁移：旧库可能没有下列列，补上（幂等），与 PG 共用同一份清单
+        migrate_columns(cur, "sqlite")
         cur.executemany("INSERT OR IGNORE INTO customers VALUES (?,?,?,?)", SEED_CUSTOMERS)
         cur.executemany("INSERT OR IGNORE INTO orders VALUES (?,?,?,?,?,?,?)", SEED_ORDERS)
         cur.executemany(
