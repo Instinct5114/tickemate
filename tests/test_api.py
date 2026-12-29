@@ -1,4 +1,6 @@
 """接口层测试：用 TestClient 直接打 FastAPI 应用，不需要真的起服务。"""
+import json
+
 from fastapi.testclient import TestClient
 
 from src.api import app
@@ -56,3 +58,15 @@ def test_feedback_roundtrip():
     })
     assert r.status_code == 200
     assert r.json()["feedback_id"] > 0
+
+
+def test_prompts_overview_does_not_expose_prompt_body():
+    """页面解析实况只给版本元信息，不把 Prompt 正文整段吐给前端（避免 Markdown 原文铺满页面）。"""
+    r = client.get("/prompts")
+    assert r.status_code == 200
+    res = r.json()["resolve"]
+    assert res["resolved"], "解析实况应包含模板元信息"
+    for meta in res["resolved"].values():
+        assert "content" not in meta
+        assert meta.get("version")
+    assert "content" not in json.dumps(res, ensure_ascii=False)

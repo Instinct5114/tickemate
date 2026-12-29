@@ -918,13 +918,23 @@ def experiments_guardrail_check(name: str, auto_rollback: bool = True) -> dict:
 
 # ------------------------------------------------------------------ Prompt 版本管理（第⑨项）
 
+def _public_prompt_resolve(override_version: str = "") -> dict:
+    """解析实况的展示版：只给版本/来源等元信息，不把模板正文整段吐给页面。"""
+    r = prompt_mod.resolve_all(override_version)
+    return {"prompt_version": r["prompt_version"],
+            "override_version": r["override_version"],
+            "override_miss": r["override_miss"],
+            "resolved": {n: {k: v for k, v in d.items() if k != "content"}
+                         for n, d in r["resolved"].items()}}
+
+
 @app.get("/prompts")
 def prompts_overview() -> dict:
     """版本清单、当前生效与解析实况。"""
     return {"versions": prompt_mod.list_versions(),
             "active": prompt_mod.active_versions(),
             "registry": prompt_mod.registry_info(),
-            "resolve": prompt_mod.resolve_all()}
+            "resolve": _public_prompt_resolve()}
 
 
 @app.get("/prompts/report")
@@ -942,12 +952,7 @@ def prompts_history(name: str = "", limit: int = 20) -> dict:
 @app.get("/prompts/resolve")
 def prompts_resolve(override_version: str = "") -> dict:
     """解析实况：实验变体覆盖是否命中、最终生效哪版正文（不返回正文）。"""
-    r = prompt_mod.resolve_all(override_version)
-    return {"prompt_version": r["prompt_version"],
-            "override_version": r["override_version"],
-            "override_miss": r["override_miss"],
-            "resolved": {n: {k: v for k, v in d.items() if k != "content"}
-                         for n, d in r["resolved"].items()}}
+    return _public_prompt_resolve(override_version)
 
 
 @app.post("/prompts/versions")

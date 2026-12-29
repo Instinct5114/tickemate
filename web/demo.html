@@ -262,6 +262,9 @@ tr:last-child td{border-bottom:0}tbody tr:hover{background:#fafbfe}
 /* ---------------- 分页 / 抽屉 / 折叠 ---------------- */
 .table-scroll{max-height:440px;overflow:auto}
 .table-scroll thead th{position:sticky;top:0;z-index:2}
+.list-scroll{max-height:360px;overflow:auto;padding-right:2px}
+.longtext.clamp{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.longtext-more{margin-top:4px}
 .pager{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;
   border-top:1px solid var(--line2);font-size:11.5px;color:var(--muted);flex-wrap:wrap}
 .pager .pages{display:flex;gap:6px;align-items:center}
@@ -475,13 +478,13 @@ tr:last-child td{border-bottom:0}tbody tr:hover{background:#fafbfe}
         <div class="kpis" id="kb-kpis"></div>
         <div class="grid g-2">
           <div class="card"><div class="card-head"><h2>条目登记</h2><span class="desc">发布后才进入检索</span></div>
-            <div class="tablewrap"><table><thead><tr><th>来源</th><th>状态</th><th>版本</th><th>优先级</th><th>操作</th></tr></thead><tbody id="kb-rows"></tbody></table></div>
+            <div class="tablewrap table-scroll"><table><thead><tr><th>来源</th><th>状态</th><th>版本</th><th>优先级</th><th>操作</th></tr></thead><tbody id="kb-rows"></tbody></table></div>
           </div>
           <div>
-            <div class="card"><div class="card-head"><h2>冲突检测</h2><span class="desc" id="kb-conflict-count"></span></div><div class="card-body" id="kb-conflicts"></div></div>
+            <div class="card"><div class="card-head"><h2>冲突检测</h2><span class="desc" id="kb-conflict-count"></span></div><div class="card-body list-scroll" id="kb-conflicts"></div></div>
             <div class="card"><div class="card-head"><h2>生效预览</h2><button class="iconbtn sm" onclick="api('/kb/preview').then(d=>showJson('kb-preview-json',d))">查看策略报告</button></div>
               <div class="card-body"><div id="kb-preview"></div><div id="kb-preview-json" style="display:none;margin-top:10px"><div class="jsonbox"></div></div></div></div>
-            <div class="card"><div class="card-head"><h2>审核变更流水</h2></div><div class="card-body" id="kb-audit"></div></div>
+            <div class="card"><div class="card-head"><h2>审核变更流水</h2></div><div class="card-body list-scroll" id="kb-audit"></div></div>
           </div>
         </div>
       </section>
@@ -518,7 +521,7 @@ tr:last-child td{border-bottom:0}tbody tr:hover{background:#fafbfe}
           <div class="actions"><button class="iconbtn sm" onclick="loadExperiments()">刷新</button></div></div>
         <div id="exp-active" class="note" style="margin-bottom:14px"></div>
         <div class="grid g-side">
-          <div class="card"><div class="card-head"><h2>实验清单</h2></div><div class="tablewrap"><table><thead><tr><th>名称</th><th>状态</th><th>流量</th><th>主指标</th><th>操作</th></tr></thead><tbody id="exp-rows"></tbody></table></div></div>
+          <div class="card"><div class="card-head"><h2>实验清单</h2></div><div class="tablewrap table-scroll"><table><thead><tr><th>名称</th><th>状态</th><th>流量</th><th>主指标</th><th>操作</th></tr></thead><tbody id="exp-rows"></tbody></table></div></div>
           <div class="card"><div class="card-head"><h2>实验报告</h2><span class="desc" id="exp-report-name">选择实验</span></div><div class="card-body" id="exp-report"><div class="empty">点击实验名称查看 A/B 指标与显著性</div></div></div>
         </div>
       </section>
@@ -529,12 +532,12 @@ tr:last-child td{border-bottom:0}tbody tr:hover{background:#fafbfe}
           <div class="actions"><button class="iconbtn sm" onclick="loadPrompts()">刷新</button></div></div>
         <div class="grid g-2">
           <div class="card"><div class="card-head"><h2>版本清单</h2></div>
-            <div class="tablewrap"><table><thead><tr><th>名称 / 版本</th><th>状态</th><th>说明</th><th>操作</th></tr></thead><tbody id="prompt-rows"></tbody></table></div>
+            <div class="tablewrap table-scroll"><table><thead><tr><th>名称 / 版本</th><th>状态</th><th>说明</th><th>操作</th></tr></thead><tbody id="prompt-rows"></tbody></table></div>
           </div>
           <div>
-            <div class="card"><div class="card-head"><h2>解析实况</h2></div><div class="card-body" id="prompt-resolve"></div></div>
-            <div class="card"><div class="card-head"><h2>激活历史</h2></div><div class="card-body" id="prompt-history"></div></div>
-            <div class="card"><div class="card-head"><h2>版本效果报告</h2></div><div class="card-body" id="prompt-report"></div></div>
+            <div class="card fold"><div class="card-head fold-head" onclick="this.parentElement.classList.toggle('open')"><h2>解析实况</h2><span class="desc">点击展开 / 收起</span><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg></div><div class="fold-body"><div class="card-body" id="prompt-resolve"></div></div></div>
+            <div class="card fold"><div class="card-head fold-head" onclick="this.parentElement.classList.toggle('open')"><h2>激活历史</h2><span class="desc">点击展开 / 收起</span><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg></div><div class="fold-body"><div class="card-body" id="prompt-history"></div></div></div>
+            <div class="card fold"><div class="card-head fold-head" onclick="this.parentElement.classList.toggle('open')"><h2>版本效果报告</h2><span class="desc">点击展开 / 收起</span><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg></div><div class="fold-body"><div class="card-body" id="prompt-report"></div></div></div>
           </div>
         </div>
       </section>
@@ -556,7 +559,7 @@ tr:last-child td{border-bottom:0}tbody tr:hover{background:#fafbfe}
           <div class="actions"><button class="iconbtn sm" onclick="loadCompliance()">自检</button><button class="iconbtn sm" id="btn-audit-verify">校验哈希链</button></div></div>
         <div class="kpis" id="comp-kpis"></div>
         <div class="grid g-2">
-          <div class="card"><div class="card-head"><h2>合规自检清单</h2></div><div class="card-body" id="comp-checks"></div></div>
+          <div class="card"><div class="card-head"><h2>合规自检清单</h2><span class="desc">滚动查看全部检查项</span></div><div class="card-body list-scroll" id="comp-checks"></div></div>
           <div>
             <div class="card fold"><div class="card-head fold-head" onclick="this.parentElement.classList.toggle('open')"><h2>会话签名密钥</h2><span class="desc" id="sk-desc"></span><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg></div>
               <div class="fold-body"><div class="card-body" id="session-key-box"></div></div></div>
@@ -667,6 +670,23 @@ function sourceLabel(s){
   const sec=parts.slice(1).join('#').trim();
   return name&&sec?name+' · '+sec:(name||sec||'知识库');
 }
+function plainDeep(v){
+  if(typeof v==='string') return plain(v);
+  if(Array.isArray(v)) return v.map(plainDeep);
+  if(v&&typeof v==='object'){ const o={}; Object.keys(v).forEach(k=>{ o[k]=plainDeep(v[k]); }); return o; }
+  return v;
+}
+function jsonText(v){ return JSON.stringify(plainDeep(v==null?null:v),null,2); }
+function longTextCell(text,maxLen=70){
+  const t=String(text==null?'':text);
+  if(t.length<=maxLen) return esc(t);
+  return `<div class="longtext clamp">${esc(t)}</div><button class="iconbtn sm longtext-more" onclick="toggleClampMore(this)">展开</button>`;
+}
+function toggleClampMore(btn){
+  const box=btn.previousElementSibling; if(!box) return;
+  const collapsed=box.classList.toggle('clamp');
+  btn.textContent=collapsed?'展开':'收起';
+}
 const HUMAN_STATUS={pending:'待接单',claimed:'处置中',resolved:'已结单',returned:'已退回'};
 const STATUS_LABEL={published:'已发布',draft:'草稿',archived:'已下架',active:'生效中',builtin:'内置基线',running:'运行中',paused:'已暂停',rolled_back:'已回滚',completed:'已完成',pending:'待接单',claimed:'处置中',resolved:'已结单',returned:'已退回',failed:'失败',passed:'通过',ok:'正常',warning:'警告',broken:'异常'};
 let HUMAN_CODE_LABELS={};
@@ -717,12 +737,22 @@ async function api(path, opts={}){
 }
 function post(path, body={}){ return api(path, {method:'POST', body:JSON.stringify(body)}); }
 function patch(path, body={}){ return api(path, {method:'PATCH', body:JSON.stringify(body)}); }
-function showJson(id, data){ const el=$(id); el.style.display='block'; el.querySelector('.jsonbox').textContent=JSON.stringify(data,null,2); }
+function showJson(id, data){
+  const el=$(id); if(!el) return;
+  el.style.display='block';
+  let box=el.querySelector('.jsonbox');
+  if(!box){ box=document.createElement('div'); box.className='jsonbox'; el.appendChild(box); }
+  const fold=el.closest('.fold'); if(fold) fold.classList.add('open');
+  box.textContent=jsonText(data);
+}
 function statCard(label,val,sub,tone=''){ return `<div class="kpi ${tone}"><div class="lab">${esc(label)}</div><div class="val">${esc(val)}</div><div class="sub">${esc(sub||'')}</div></div>`; }
 function pill(text,tone='gray'){ return `<span class="pill ${tone}">${esc(text)}</span>`; }
 function kvRows(obj){ return Object.entries(obj||{}).map(([k,v])=>`<div class="k">${esc(k)}</div><div class="v">${esc(v==null?'—':v)}</div>`).join(''); }
 function renderTable(id, rows, emptyText='暂无数据'){
-  $(id).innerHTML=rows.length?rows.join(''):`<tr><td colspan="9"><div class="empty">${esc(emptyText)}</div></td></tr>`;
+  const body=$(id); if(!body) return;
+  const tbl=body.closest('table');
+  const cols=tbl?tbl.querySelectorAll('thead th').length:1;
+  body.innerHTML=rows.length?rows.join(''):`<tr><td colspan="${cols||1}"><div class="empty">${esc(emptyText)}</div></td></tr>`;
 }
 function toneByStatus(s){
   s=String(s||'').toLowerCase();
@@ -859,7 +889,7 @@ function toggleKbMore(btn){
 function renderWorkbench(d){
   $('empty').style.display='none'; $('result').style.display='block';
   $('wb-decision').textContent = d.decision_id ? ('决策快照 #'+d.decision_id) : '处理完成';
-  $('sum-cat').innerHTML=esc(d.category||'—')+' <span style="color:var(--muted);font-weight:500">/ '+(d.expert_name||'—')+'</span>';
+  $('sum-cat').innerHTML=esc(d.category||'—')+' <span style="color:var(--muted);font-weight:500">/ '+esc(d.expert_name||'—')+'</span>';
   $('sum-conf').textContent = d.confidence!=null ? (d.confidence*100).toFixed(0)+'%' : '—';
   $('sum-route').innerHTML = d.need_human ? pill('转人工','amber') : pill('自动处理','green');
   $('sum-kb').textContent = (d.kb_hits||[]).length+' 条';
@@ -1139,20 +1169,28 @@ async function loadKb(){
     renderTable('kb-rows',list.map(x=>`<tr>
       <td class="mono" style="max-width:220px;word-break:break-all">${esc(x.source||'')}</td>
       <td>${pill(x.status,toneByStatus(x.status))}</td><td>v${esc(x.version??'—')}</td><td>${esc(x.priority??0)}</td>
-      <td>${x.status==='draft'?`<button class="iconbtn ok sm" onclick="kbOp('publish','${esc(x.source)}')">发布</button>`:''}
-          ${x.status==='published'?`<button class="iconbtn sm" onclick="kbOp('archive','${esc(x.source)}')">下架</button>`:''}</td></tr>`),'暂无登记条目');
+      <td class="toolbar">
+        ${x.status==='draft'?`<button class="iconbtn ok sm" data-kb-op="publish" data-source="${esc(x.source)}" onclick="kbOp(this.dataset.kbOp,this.dataset.source)">发布</button>`:''}
+        ${x.status==='published'?`<button class="iconbtn sm" data-kb-op="archive" data-source="${esc(x.source)}" onclick="kbOp(this.dataset.kbOp,this.dataset.source)">下架</button>`:''}
+        ${x.status!=='published'?`<button class="iconbtn danger sm" data-source="${esc(x.source)}" onclick="kbDelete(this.dataset.source)">注销</button>`:''}
+      </td></tr>`),'暂无登记条目');
     const conf=c.conflicts||[];
     $('kb-conflict-count').textContent=conf.length+' 条';
-    $('kb-conflicts').innerHTML=conf.length?conf.map(x=>`<div class="kbhit">${esc(typeof x==='string'?x:JSON.stringify(x))}</div>`).join('')
+    $('kb-conflicts').innerHTML=conf.length?conf.map(x=>`<div class="kbhit">${esc(plain(typeof x==='string'?x:JSON.stringify(x)))}</div>`).join('')
       :'<div class="hint">无同 topic 多条生效冲突</div>';
     $('kb-preview').innerHTML=`<div class="kv">${kvRows({'生效条款数':p.available,'来源清单':(p.sources||[]).slice(0,6).join('、')+(p.sources&&p.sources.length>6?' …':'')})}</div>`;
-    $('kb-preview-json').querySelector('.jsonbox').textContent=JSON.stringify(p.policy||{},null,2);
-    $('kb-audit').innerHTML=(a.events||[]).slice(0,8).map(x=>`<div class="kbhit"><div class="src"><span>${esc(x.action||x.event||'')}</span><span>${esc(x.created_at||x.ts||'')}</span></div>${esc(x.source||x.detail||JSON.stringify(x))}</div>`).join('')
+    $('kb-preview-json').querySelector('.jsonbox').textContent=jsonText(p.policy||{});
+    $('kb-audit').innerHTML=(a.events||[]).slice(0,8).map(x=>`<div class="kbhit"><div class="src"><span>${esc(x.action||x.event||'')}</span><span>${esc(x.created_at||x.ts||'')}</span></div>${esc(plain(x.source||x.detail||JSON.stringify(x)))}</div>`).join('')
       ||'<div class="hint">暂无变更流水</div>';
   }catch(e){ toast(e.message,'err'); }
 }
 async function kbOp(op,source){
   try{ await post('/kb/'+op+'?'+new URLSearchParams({source,actor:'console'})); toast('已'+op,'ok'); await loadKb(); }
+  catch(e){ toast(e.message,'err'); }
+}
+async function kbDelete(source){
+  if(!confirm('确认注销知识库条目《'+sourceLabel(source)+'》？注销后该来源按未登记默认放行，md 正文不受影响。')) return;
+  try{ await api('/kb/entries?'+new URLSearchParams({source,actor:'console'}),{method:'DELETE'}); toast('已注销条目','ok'); await loadKb(); }
   catch(e){ toast(e.message,'err'); }
 }
 $('kb-reindex').onclick=async()=>{ try{ await post('/kb/reindex'); toast('索引已重建','ok'); await loadKb(); }catch(e){ toast(e.message,'err'); } };
@@ -1166,11 +1204,11 @@ async function loadEval(){
       +statCard('采纳率',fmt((fb.adopt_rate??0)*100,1)+'%','采纳 '+fmt(fb.adopted,0)+' 条','ok')
       +statCard('难例未解决',hs.open??'—','总计 '+fmt(hs.total,0)+' 条','warn')
       +statCard('难例已修复',hs.resolved??'—','回归通过后关闭','ok');
-    $('fb-overview').innerHTML='<div class="jsonbox">'+esc(JSON.stringify(fb,null,2))+'</div>';
-    $('fb-version').innerHTML='<div class="jsonbox">'+esc(JSON.stringify(ver,null,2))+'</div>';
+    $('fb-overview').innerHTML='<div class="jsonbox">'+esc(jsonText(fb))+'</div>';
+    $('fb-version').innerHTML='<div class="jsonbox">'+esc(jsonText(ver))+'</div>';
     $('hard-stats').textContent=`未解决 ${hs.open??'—'} / 总计 ${hs.total??(hc.cases||[]).length}`;
     renderTable('hard-rows',(hc.cases||[]).map(c=>`<tr>
-      <td class="mono">#${c.id}</td><td style="max-width:340px">${esc(plain(c.query||''))}</td>
+      <td class="mono">#${c.id}</td><td style="max-width:340px">${longTextCell(plain(c.query||''),60)}</td>
       <td>${pill(plain(c.reason||'—'),'amber')}</td><td>${pill(c.resolved?'已修复':'待修复',c.resolved?'green':'red')}</td>
       <td>${c.resolved?'':`<button class="iconbtn sm" onclick="resolveHard(${c.id})">标记修复</button>`}</td></tr>`),'难例池为空');
   }catch(e){ toast(e.message,'err'); }
@@ -1198,7 +1236,7 @@ async function loadExperiments(){
 async function showExperiment(name){
   try{ $('exp-report-name').textContent=name;
     const d=await api('/experiments/'+encodeURIComponent(name));
-    $('exp-report').innerHTML='<div class="jsonbox">'+esc(JSON.stringify(d.report||d,null,2))+'</div>';
+    $('exp-report').innerHTML='<div class="jsonbox">'+esc(jsonText(d.report||d))+'</div>';
   }catch(e){ toast(e.message,'err'); }
 }
 async function expOp(op,name){
@@ -1214,13 +1252,13 @@ async function loadPrompts(){
     renderTable('prompt-rows',(d.versions||[]).map(x=>`<tr>
       <td class="mono">${esc(x.name||'')} / ${esc(x.version||'')}</td>
       <td>${pill(x.status||'—',toneByStatus(x.status))}</td>
-      <td>${esc(x.changelog||'—')}</td>
+      <td style="max-width:300px">${longTextCell(plain(x.changelog||'—'),24)}</td>
       <td>${x.status!=='active'?`<button class="iconbtn ok sm" onclick="promptOp('activate','${esc(x.name)}','${esc(x.version)}')">激活</button>`:''}
           ${x.status==='active'?`<button class="iconbtn sm" onclick="promptOp('archive','${esc(x.name)}','${esc(x.version)}')">下线</button>`:''}</td></tr>`),'暂无登记版本（使用内置默认）');
-    $('prompt-resolve').innerHTML='<div class="jsonbox">'+esc(JSON.stringify(d.resolve||{},null,2))+'</div>';
+    $('prompt-resolve').innerHTML='<div class="jsonbox">'+esc(jsonText(d.resolve||{}))+'</div>';
     $('prompt-history').innerHTML=(h.history||[]).slice(0,10).map(x=>`<div class="kbhit"><div class="src"><span>${esc(x.name||'')} / ${esc(x.version||'')}</span><span>${esc(x.action||'activate')}</span></div>${esc(x.activated_at||x.created_at||'')}</div>`).join('')
       ||'<div class="hint">暂无激活历史</div>';
-    $('prompt-report').innerHTML='<div class="jsonbox">'+esc(JSON.stringify(r,null,2))+'</div>';
+    $('prompt-report').innerHTML='<div class="jsonbox">'+esc(jsonText(r))+'</div>';
   }catch(e){ toast(e.message,'err'); }
 }
 async function promptOp(op,name,version){
@@ -1238,17 +1276,19 @@ async function loadCost(){
       +statCard('估算费用','¥'+fmt(d.total_estimated_cost_cny,4),'按档位单价估算','blue')
       +statCard('节省率',base.available?(fmt(tot.saving_rate,1)+'%'):'—',base.available?'相对 always-standard 基线':'基线样本不足','ok')
       +statCard('节省额',base.available?('¥'+fmt(tot.saved_cost_cny,4)):'—','实测基线对比','ok');
-    $('cost-breakdown').innerHTML='<div class="jsonbox">'+esc(JSON.stringify({routing:d.routing,by_tier:d.by_tier,by_model:d.by_model,by_stage:d.by_stage},null,2))+'</div>';
-    $('cost-roi').innerHTML='<div class="jsonbox">'+esc(JSON.stringify(roi,null,2))+'</div>';
+    $('cost-breakdown').innerHTML='<div class="jsonbox">'+esc(jsonText({routing:d.routing,by_tier:d.by_tier,by_model:d.by_model,by_stage:d.by_stage}))+'</div>';
+    $('cost-roi').innerHTML='<div class="jsonbox">'+esc(jsonText(roi))+'</div>';
   }catch(e){ toast(e.message,'err'); }
 }
 
 /* ---------------- 安全合规 ---------------- */
 async function loadCompliance(){
-  loadSessionKeys();
-  loadSessionState();
-  loadGateway();
-  loadSecretProvider();
+  const skPromise=loadSessionKeys();
+  const statePromise=loadSessionState();
+  let boot=null;
+  try{ boot=await api('/bff/bootstrap'); }catch(e){ boot=null; }
+  loadGateway(boot);
+  loadSecretProvider(boot);
   try{
     const [c,a]=await Promise.all([api('/compliance/check'),api('/audit/events?limit=20')]);
     const items=c.items||c.checks||[];
@@ -1263,8 +1303,8 @@ async function loadCompliance(){
     $('comp-checks').innerHTML=items.map(x=>{
       const ok=isPass(x), st=x.status==='skipped'?'skipped':(ok?'通过':'未通过');
       const tone=x.status==='skipped'?'amber':(ok?'green':'red');
-      return `<div class="kbhit"><div class="src"><span>${esc(x.title||x.id||'')} <span class="mono" style="color:var(--muted);font-weight:400">${esc(x.id||'')}</span></span>${pill(st,tone)}</div>${esc(x.detail||'')}${!ok&&x.fix?('<div style="color:var(--danger);margin-top:4px">修复：'+esc(x.fix)+'</div>'):''}</div>`;
-    }).join('')||'<div class="jsonbox">'+esc(JSON.stringify(c,null,2))+'</div>';
+      return `<div class="kbhit"><div class="src"><span>${esc(x.title||x.id||'')} <span class="mono" style="color:var(--muted);font-weight:400">${esc(x.id||'')}</span></span>${pill(st,tone)}</div>${esc(plain(x.detail||''))}${!ok&&x.fix?('<div style="color:var(--danger);margin-top:4px">修复：'+esc(plain(x.fix))+'</div>'):''}</div>`;
+    }).join('')||'<div class="jsonbox">'+esc(jsonText(c))+'</div>';
     const auditTotal=(a.stats && (a.stats.total ?? a.stats.count)) || (a.events||[]).length;
     $('audit-stats').textContent='累计 '+auditTotal+' 条';
     renderTable('audit-rows',(a.events||[]).map(e=>`<tr><td class="mono">${esc(e.ts||e.timestamp||'')}</td><td>${esc(e.action||'')}</td><td>${esc(e.target||'')}</td><td class="mono">${esc(e.actor||'')}</td><td>${pill(e.status||'—',toneByStatus(e.status))}</td></tr>`),'暂无审计事件');
@@ -1275,15 +1315,15 @@ async function loadCompliance(){
       </div>
       <div class="field"><label>主体工单号</label><input id="purge-tid" placeholder="T-DEMO-001"></div>
       <div id="comp-op-out" class="hint"></div>`;
-    $('btn-purge').onclick=async()=>{ try{ const r=await post('/compliance/purge?dry_run=true'); $('comp-op-out').innerHTML='<div class="jsonbox">'+esc(JSON.stringify(r,null,2))+'</div>'; }catch(e){ toast(e.message,'err'); } };
+    $('btn-purge').onclick=async()=>{ try{ const r=await post('/compliance/purge?dry_run=true'); $('comp-op-out').innerHTML='<div class="jsonbox">'+esc(jsonText(r))+'</div>'; }catch(e){ toast(e.message,'err'); } };
     $('btn-delete-subject').onclick=async()=>{
       const tid=$('purge-tid').value.trim(); if(!tid){ toast('请填写工单号','err'); return; }
       try{ const r=await post('/compliance/delete-subject?'+new URLSearchParams({ticket_id:tid,actor:'console'}));
-        $('comp-op-out').innerHTML='<div class="jsonbox">'+esc(JSON.stringify(r,null,2))+'</div>'; toast('主体数据已删除','ok'); }
+        $('comp-op-out').innerHTML='<div class="jsonbox">'+esc(jsonText(r))+'</div>'; toast('主体数据已删除','ok'); }
       catch(e){ toast(e.message,'err'); }
     };
-    await loadSessionKeys();
   }catch(e){ toast(e.message,'err'); }
+  await skPromise; await statePromise;
 }
 async function loadSessionKeys(){
   const box=$('session-key-box'), desc=$('sk-desc');
@@ -1324,10 +1364,10 @@ async function loadSessionKeys(){
     box.innerHTML='<div class="hint">当前角色无权查看或轮换会话密钥（仅 admin）。<br>'+esc(e.message)+'</div>';
   }
 }
-async function loadGateway(){
+async function loadGateway(boot){
   const box=$('gateway-box'); if(!box) return;
   try{
-    const b=await api('/bff/bootstrap'), g=b.gateway||{};
+    const b=boot||await api('/bff/bootstrap'), g=b.gateway||{};
     box.innerHTML=`<div class="kv">${kvRows({
       '信任网关': g.trusted_gateway?'已启用（仅接受带共享令牌的转发）':'未启用（单机直连）',
       'mTLS 强制': g.mtls_required?'开启（必须有客户端证书）':'关闭',
@@ -1338,10 +1378,10 @@ async function loadGateway(){
     <div class="hint">网关负责 TLS 终止、mTLS 与安全响应头，证书身份只经共享令牌注入后端并留指纹审计；直连伪造证书头返回 401。</div>`;
   }catch(e){ box.innerHTML='<div class="hint">'+esc(e.message)+'</div>'; }
 }
-async function loadSecretProvider(){
+async function loadSecretProvider(boot){
   const box=$('secret-provider-box'); if(!box) return;
   try{
-    const b=await api('/bff/bootstrap'), sp=(b.auth&&b.auth.secret_provider)||{};
+    const b=boot||await api('/bff/bootstrap'), sp=(b.auth&&b.auth.secret_provider)||{};
     const statusMap={ok:'已同步',stale:'降级沿用缓存',unavailable:'不可用',disabled:'环境变量托管'};
     box.innerHTML=`<div class="kv">${kvRows({
       '密钥后端': sp.backend==='http'?'外部 KMS / Vault':'环境变量（默认）',
@@ -1391,7 +1431,7 @@ $('btn-audit-verify').onclick=async()=>{ try{ const d=await api('/compliance/aud
 async function loadMonitoring(){
   try{
     const h=await checkHealth();
-    $('mon-health').textContent=JSON.stringify(h||{},null,2);
+    $('mon-health').textContent=jsonText(h||{});
     $('mon-links').innerHTML=`<div class="kv">${kvRows({
       'Prometheus':'http://localhost:9090', 'Grafana':'http://localhost:3000',
       'Alertmanager':'http://localhost:9093', '告警规则':'deploy/prometheus/alerts.yml（10 条）',
@@ -1405,7 +1445,8 @@ async function loadMetrics(){
     const r=await fetch('/metrics',{credentials:'same-origin'});
     const text=await r.text();
     const lines=text.split('\n').filter(l=>l.startsWith('tickemate_')&&!l.startsWith('#'));
-    $('mon-metrics').textContent='# 指标样本数 '+lines.length+'\n'+lines.slice(0,60).join('\n');
+    const shown=lines.slice(0,60);
+    $('mon-metrics').textContent='指标样本数 '+lines.length+'（展示前 '+shown.length+' 条）\n'+shown.join('\n');
   }catch(e){ $('mon-metrics').textContent='读取失败：'+e.message; }
 }
 

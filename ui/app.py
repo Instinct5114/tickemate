@@ -105,7 +105,7 @@ if st.button("提交处理", type="primary"):
             st.warning("无命中，这是转人工的主要触发条件之一")
 
     if out["order_info"]:
-        with st.expander("📦 订单信息"):
+        with st.expander("订单信息"):
             st.json(out["order_info"])
 
     st.subheader("回复草稿")
