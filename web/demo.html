@@ -265,6 +265,20 @@ tr:last-child td{border-bottom:0}tbody tr:hover{background:#fafbfe}
 .list-scroll{max-height:360px;overflow:auto;padding-right:2px}
 .longtext.clamp{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .longtext-more{margin-top:4px}
+.g-3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.kb-table-scroll{max-height:320px}
+.kb-bottom .list-scroll{max-height:230px}
+.kb-toolbar{display:flex;gap:10px;align-items:center;padding:11px 16px;border-bottom:1px solid var(--line2);flex-wrap:wrap}
+.kb-toolbar input{max-width:260px}
+.kb-toolbar select{width:auto}
+.kb-toolbar .hint{margin-top:0}
+.hard-list{max-height:400px;overflow:auto;padding:2px 16px 6px}
+.hard-item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line2)}
+.hard-item:last-child{border-bottom:0}
+.hard-q{font-size:12.5px;color:var(--ink);line-height:1.6;word-break:break-word}
+.hard-meta{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px;font-size:11px;color:var(--muted)}
+.hard-side{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+@media(max-width:720px){.hard-item{grid-template-columns:1fr}.hard-side{align-items:flex-start}}
 .pager{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;
   border-top:1px solid var(--line2);font-size:11.5px;color:var(--muted);flex-wrap:wrap}
 .pager .pages{display:flex;gap:6px;align-items:center}
@@ -473,19 +487,29 @@ tr:last-child td{border-bottom:0}tbody tr:hover{background:#fafbfe}
 
       <!-- ============ 4. 知识库 ============ -->
       <section class="view" id="view-kb">
-        <div class="pagehead"><div><h1>知识库</h1><p>条目版本、草稿 / 发布 / 下架、冲突检测、策略过滤预览与重建索引</p></div>
+        <div class="pagehead"><div><h1>知识库</h1><p>正文在 data/kb 的 Markdown 文件里维护，本页管理条目状态、版本与索引</p></div>
           <div class="actions"><button class="iconbtn sm" onclick="loadKb()">刷新</button><button class="iconbtn primary sm" id="kb-reindex">重建索引</button></div></div>
         <div class="kpis" id="kb-kpis"></div>
-        <div class="grid g-2">
-          <div class="card"><div class="card-head"><h2>条目登记</h2><span class="desc">发布后才进入检索</span></div>
-            <div class="tablewrap table-scroll"><table><thead><tr><th>来源</th><th>状态</th><th>版本</th><th>优先级</th><th>操作</th></tr></thead><tbody id="kb-rows"></tbody></table></div>
+        <div class="card">
+          <div class="card-head"><h2>条目管理</h2><span class="desc" id="kb-entry-summary"></span></div>
+          <div class="kb-toolbar">
+            <input id="kb-search" type="text" placeholder="搜索来源，例如 退款 / 物流 / 账号">
+            <select id="kb-filter">
+              <option value="">全部状态</option>
+              <option value="unregistered">未登记（默认生效）</option>
+              <option value="draft">草稿</option>
+              <option value="published">已发布</option>
+              <option value="archived">已下架</option>
+            </select>
+            <span class="hint">登记为草稿后不参与检索，发布并重建索引后才生效</span>
           </div>
-          <div>
-            <div class="card"><div class="card-head"><h2>冲突检测</h2><span class="desc" id="kb-conflict-count"></span></div><div class="card-body list-scroll" id="kb-conflicts"></div></div>
-            <div class="card"><div class="card-head"><h2>生效预览</h2><button class="iconbtn sm" onclick="api('/kb/preview').then(d=>showJson('kb-preview-json',d))">查看策略报告</button></div>
-              <div class="card-body"><div id="kb-preview"></div><div id="kb-preview-json" style="display:none;margin-top:10px"><div class="jsonbox"></div></div></div></div>
-            <div class="card"><div class="card-head"><h2>审核变更流水</h2></div><div class="card-body list-scroll" id="kb-audit"></div></div>
-          </div>
+          <div class="tablewrap table-scroll kb-table-scroll"><table><thead><tr><th>来源</th><th>状态</th><th>版本</th><th>优先级</th><th>生效窗口</th><th>操作</th></tr></thead><tbody id="kb-rows"></tbody></table></div>
+        </div>
+        <div class="grid g-3 kb-bottom" style="margin-top:14px">
+          <div class="card"><div class="card-head"><h2>冲突检测</h2><span class="desc" id="kb-conflict-count"></span></div><div class="card-body list-scroll" id="kb-conflicts"></div></div>
+          <div class="card"><div class="card-head"><h2>生效预览</h2><button class="iconbtn sm" onclick="api('/kb/preview').then(d=>showJson('kb-preview-json',d))">查看策略报告</button></div>
+            <div class="card-body"><div id="kb-preview"></div><div id="kb-preview-json" style="display:none;margin-top:10px"><div class="jsonbox"></div></div></div></div>
+          <div class="card"><div class="card-head"><h2>审核变更流水</h2></div><div class="card-body list-scroll" id="kb-audit"></div></div>
         </div>
       </section>
 
@@ -494,23 +518,22 @@ tr:last-child td{border-bottom:0}tbody tr:hover{background:#fafbfe}
         <div class="pagehead"><div><h1>评测与难例池</h1><p>按版本归因的采纳率 / 改写幅度 / 转人工率，以及线上难例收敛</p></div>
           <div class="actions"><button class="iconbtn sm" onclick="loadEval()">刷新</button></div></div>
         <div class="kpis" id="eval-kpis"></div>
-        <div class="grid g-2">
-          <div>
-            <div class="card fold" id="fb-overview-card">
-              <div class="card-head fold-head" onclick="this.parentElement.classList.toggle('open')">
-                <h2>反馈总览</h2><span class="desc">点击展开 / 收起</span>
-              </div>
-              <div class="fold-body"><div class="card-body" id="fb-overview"></div></div>
+        <div class="card">
+          <div class="card-head"><h2>难例池</h2><span class="desc" id="hard-stats"></span></div>
+          <div class="hard-list" id="hard-list"></div>
+        </div>
+        <div class="grid g-2" style="margin-top:14px">
+          <div class="card fold" id="fb-overview-card">
+            <div class="card-head fold-head" onclick="this.parentElement.classList.toggle('open')">
+              <h2>反馈总览</h2><span class="desc">点击展开 / 收起</span>
             </div>
-            <div class="card fold" id="fb-version-card">
-              <div class="card-head fold-head" onclick="this.parentElement.classList.toggle('open')">
-                <h2>按版本效果对比</h2><span class="desc">点击展开 / 收起</span>
-              </div>
-              <div class="fold-body"><div class="card-body" id="fb-version"></div></div>
-            </div>
+            <div class="fold-body"><div class="card-body" id="fb-overview"></div></div>
           </div>
-          <div class="card"><div class="card-head"><h2>难例池</h2><span class="desc" id="hard-stats"></span></div>
-            <div class="tablewrap table-scroll"><table><thead><tr><th>ID</th><th>Query</th><th>原因</th><th>状态</th><th>操作</th></tr></thead><tbody id="hard-rows"></tbody></table></div>
+          <div class="card fold" id="fb-version-card">
+            <div class="card-head fold-head" onclick="this.parentElement.classList.toggle('open')">
+              <h2>按版本效果对比</h2><span class="desc">点击展开 / 收起</span>
+            </div>
+            <div class="fold-body"><div class="card-body" id="fb-version"></div></div>
           </div>
         </div>
       </section>
@@ -1158,41 +1181,88 @@ async function queueAction(act){
 }
 
 /* ---------------- 知识库 ---------------- */
+let kbRows=[];
+const KB_STATUS_LABEL={draft:'草稿',published:'已发布',archived:'已下架',unregistered:'未登记'};
 async function loadKb(){
   try{
-    const [e,c,p,a]=await Promise.all([api('/kb/entries'),api('/kb/conflicts'),api('/kb/preview'),api('/kb/audit')]);
-    const list=e.entries||[];
-    $('kb-kpis').innerHTML=statCard('登记条目',list.length,'含 draft / published / archived','')
+    const [src,c,p,a]=await Promise.all([api('/kb/sources'),api('/kb/conflicts'),api('/kb/preview'),api('/kb/audit')]);
+    const rows=src.sources||[];
+    kbRows=rows;
+    const reg=rows.filter(x=>x.registered).length;
+    const draft=rows.filter(x=>x.status==='draft').length;
+    const archived=rows.filter(x=>x.status==='archived').length;
+    $('kb-kpis').innerHTML=statCard('正文来源',src.total??rows.length,'共 '+reg+' 条已登记','')
       +statCard('生效条款',p.available??'—','策略过滤后进入检索','ok')
-      +statCard('潜在冲突',c.count??'—','同 topic 多条生效','warn')
+      +statCard('草稿 / 已下架',draft+' / '+archived,'需发布或重新发布才进检索','warn')
       +statCard('变更流水',(a.events||[]).length,'可追溯审核记录','');
-    renderTable('kb-rows',list.map(x=>`<tr>
-      <td class="mono" style="max-width:220px;word-break:break-all">${esc(x.source||'')}</td>
-      <td>${pill(x.status,toneByStatus(x.status))}</td><td>v${esc(x.version??'—')}</td><td>${esc(x.priority??0)}</td>
-      <td class="toolbar">
-        ${x.status==='draft'?`<button class="iconbtn ok sm" data-kb-op="publish" data-source="${esc(x.source)}" onclick="kbOp(this.dataset.kbOp,this.dataset.source)">发布</button>`:''}
-        ${x.status==='published'?`<button class="iconbtn sm" data-kb-op="archive" data-source="${esc(x.source)}" onclick="kbOp(this.dataset.kbOp,this.dataset.source)">下架</button>`:''}
-        ${x.status!=='published'?`<button class="iconbtn danger sm" data-source="${esc(x.source)}" onclick="kbDelete(this.dataset.source)">注销</button>`:''}
-      </td></tr>`),'暂无登记条目');
+    $('kb-entry-summary').textContent='未登记来源默认生效；共 '+rows.length+' 条来源';
+    renderKbRows(rows);
     const conf=c.conflicts||[];
     $('kb-conflict-count').textContent=conf.length+' 条';
-    $('kb-conflicts').innerHTML=conf.length?conf.map(x=>`<div class="kbhit">${esc(plain(typeof x==='string'?x:JSON.stringify(x)))}</div>`).join('')
+    $('kb-conflicts').innerHTML=conf.length?conf.map(x=>{
+      if(typeof x==='string') return `<div class="kbhit">${esc(plain(x))}</div>`;
+      const items=(x.items||[]).map(i=>sourceLabel(i.source)).join('、');
+      const winner=(x.items||[])[0];
+      return `<div class="kbhit"><div class="src"><span>主题 ${esc(x.topic||'未分组')}</span><span>${esc(x.count??(x.items||[]).length)} 条同时生效</span></div>${esc(items)}<div style="color:var(--muted);margin-top:4px">当前生效：${esc(sourceLabel(x.winner||(winner&&winner.source)||''))}</div></div>`;
+    }).join('')
       :'<div class="hint">无同 topic 多条生效冲突</div>';
-    $('kb-preview').innerHTML=`<div class="kv">${kvRows({'生效条款数':p.available,'来源清单':(p.sources||[]).slice(0,6).join('、')+(p.sources&&p.sources.length>6?' …':'')})}</div>`;
+    const srcNames=(p.sources||[]).map(sourceLabel);
+    $('kb-preview').innerHTML=`<div class="kv">${kvRows({'生效条款数':p.available,'来源清单':srcNames.slice(0,4).join('、')+(srcNames.length>4?' 等 '+srcNames.length+' 条':'')})}</div>`;
     $('kb-preview-json').querySelector('.jsonbox').textContent=jsonText(p.policy||{});
-    $('kb-audit').innerHTML=(a.events||[]).slice(0,8).map(x=>`<div class="kbhit"><div class="src"><span>${esc(x.action||x.event||'')}</span><span>${esc(x.created_at||x.ts||'')}</span></div>${esc(plain(x.source||x.detail||JSON.stringify(x)))}</div>`).join('')
+    $('kb-audit').innerHTML=(a.events||[]).slice(0,8).map(x=>`<div class="kbhit"><div class="src"><span>${esc(KB_ACTION_LABEL[x.action]||x.action||x.event||'')}</span><span>${esc(x.created_at||x.ts||'')}</span></div>${esc(plain(x.source||x.detail||''))}${x.detail&&x.source?' · '+esc(plain(x.detail)):''}</div>`).join('')
       ||'<div class="hint">暂无变更流水</div>';
   }catch(e){ toast(e.message,'err'); }
 }
+const KB_ACTION_LABEL={register:'登记',publish:'发布',archive:'下架',delete:'注销',update:'更新',bump_version:'升级版本'};
+function renderKbRows(rows){
+  const q=($('kb-search').value||'').trim().toLowerCase();
+  const st=$('kb-filter').value;
+  const list=(rows||[]).filter(x=>{
+    if(st && (st==='unregistered' ? x.registered : x.status!==st)) return false;
+    if(q && !(String(x.source||'').toLowerCase().includes(q)||sourceLabel(x.source).toLowerCase().includes(q))) return false;
+    return true;
+  }).map(x=>{
+    const s=x.status||'unregistered';
+    const pillHtml=s==='published'?pill('已发布','green'):s==='draft'?pill('草稿','amber')
+      :s==='archived'?pill('已下架','gray'):pill('未登记（默认生效）','blue');
+    const win=(x.effective_from||x.effective_to)
+      ?esc((x.effective_from||'不限')+' 至 '+(x.effective_to||'不限')):'长期有效';
+    const ops=[];
+    if(s==='unregistered') ops.push(`<button class="iconbtn ok sm" data-kb-act="register" data-source="${esc(x.source)}" onclick="kbOp(this.dataset.kbAct,this.dataset.source)">登记为草稿</button>`);
+    if(s==='draft'||s==='archived') ops.push(`<button class="iconbtn ok sm" data-kb-act="publish" data-source="${esc(x.source)}" onclick="kbOp(this.dataset.kbAct,this.dataset.source)">${s==='archived'?'重新发布':'发布'}</button>`);
+    if(s==='published') ops.push(`<button class="iconbtn sm" data-kb-act="archive" data-source="${esc(x.source)}" onclick="kbOp(this.dataset.kbAct,this.dataset.source)">下架</button>`);
+    if(s!=='unregistered') ops.push(`<button class="iconbtn danger sm" data-kb-del="1" data-source="${esc(x.source)}" onclick="kbDelete(this.dataset.source)">注销</button>`);
+    return `<tr>
+      <td><div style="font-weight:600;color:var(--ink)">${esc(sourceLabel(x.source))}</div><div class="mono" style="font-size:10.5px;color:var(--muted)">${esc(x.source)} · ${esc(x.chars||0)} 字</div></td>
+      <td>${pillHtml}</td>
+      <td>${x.registered?('v'+esc(x.version??'—')):'—'}</td>
+      <td>${x.registered?esc(x.priority??0):'—'}</td>
+      <td style="white-space:nowrap">${x.registered?win:'长期有效'}</td>
+      <td class="toolbar">${ops.join('')}</td></tr>`;
+  });
+  renderTable('kb-rows',list,(q||st)?'没有符合筛选条件的条目':'暂无知识库来源');
+}
 async function kbOp(op,source){
-  try{ await post('/kb/'+op+'?'+new URLSearchParams({source,actor:'console'})); toast('已'+op,'ok'); await loadKb(); }
-  catch(e){ toast(e.message,'err'); }
+  const params=new URLSearchParams({source,actor:'console'});
+  try{
+    if(op==='register'){
+      params.set('status','draft');
+      await post('/kb/entries?'+params,{});
+      toast('已登记为草稿，发布并重建索引后进入检索','ok');
+    }else{
+      await post('/kb/'+op+'?'+params,{});
+      toast(op==='publish'?'已发布，点重建索引后生效':'已下架，点重建索引后生效','ok');
+    }
+    await loadKb();
+  }catch(e){ toast(e.message,'err'); }
 }
 async function kbDelete(source){
-  if(!confirm('确认注销知识库条目《'+sourceLabel(source)+'》？注销后该来源按未登记默认放行，md 正文不受影响。')) return;
+  if(!confirm('确认注销知识库条目《'+sourceLabel(source)+'》？注销后该来源回到未登记（默认生效），md 正文不受影响。')) return;
   try{ await api('/kb/entries?'+new URLSearchParams({source,actor:'console'}),{method:'DELETE'}); toast('已注销条目','ok'); await loadKb(); }
   catch(e){ toast(e.message,'err'); }
 }
+$('kb-search').oninput=()=>renderKbRows(kbRows);
+$('kb-filter').onchange=()=>renderKbRows(kbRows);
 $('kb-reindex').onclick=async()=>{ try{ await post('/kb/reindex'); toast('索引已重建','ok'); await loadKb(); }catch(e){ toast(e.message,'err'); } };
 
 /* ---------------- 评测与难例 ---------------- */
@@ -1206,12 +1276,33 @@ async function loadEval(){
       +statCard('难例已修复',hs.resolved??'—','回归通过后关闭','ok');
     $('fb-overview').innerHTML='<div class="jsonbox">'+esc(jsonText(fb))+'</div>';
     $('fb-version').innerHTML='<div class="jsonbox">'+esc(jsonText(ver))+'</div>';
-    $('hard-stats').textContent=`未解决 ${hs.open??'—'} / 总计 ${hs.total??(hc.cases||[]).length}`;
-    renderTable('hard-rows',(hc.cases||[]).map(c=>`<tr>
-      <td class="mono">#${c.id}</td><td style="max-width:340px">${longTextCell(plain(c.query||''),60)}</td>
-      <td>${pill(plain(c.reason||'—'),'amber')}</td><td>${pill(c.resolved?'已修复':'待修复',c.resolved?'green':'red')}</td>
-      <td>${c.resolved?'':`<button class="iconbtn sm" onclick="resolveHard(${c.id})">标记修复</button>`}</td></tr>`),'难例池为空');
+    $('hard-stats').textContent=`未解决 ${hs.open??'—'} / 总计 ${hs.total??(hc.cases||[]).length} 条`;
+    renderHardList(hc.cases||[]);
   }catch(e){ toast(e.message,'err'); }
+}
+const HARD_REASON_LABEL={rewritten:'人工大幅改写',discarded:'草稿被弃用',escalated:'已转人工',low_confidence:'分类置信度低'};
+function hardReasonLabel(reason){
+  const parts=String(reason||'').split('+').filter(Boolean);
+  return parts.map(x=>HARD_REASON_LABEL[x]||x).join(' · ')||'未标注原因';
+}
+function renderHardList(cases){
+  const box=$('hard-list');
+  if(!cases.length){ box.innerHTML='<div class="empty">难例池为空</div>'; return; }
+  box.innerHTML=cases.map(c=>{
+    const tags=[pill(plain(hardReasonLabel(c.reason)),'amber')];
+    if(c.resolved) tags.push(pill('已修复','green')); else tags.push(pill('待修复','red'));
+    const meta=[];
+    if(c.category) meta.push('分类：'+esc(plain(c.category)));
+    if(c.source) meta.push('来源：'+esc(sourceLabel(c.source)));
+    if(c.ticket_id) meta.push('工单：'+esc(c.ticket_id));
+    return `<div class="hard-item">
+      <div>
+        <div class="hard-q">${longTextCell(plain(c.query||'—'),90)}</div>
+        <div class="hard-meta"><span class="mono">#${esc(c.id)}</span>${tags.join('')}${meta.map(x=>'<span>'+x+'</span>').join('')}</div>
+      </div>
+      <div class="hard-side">${c.resolved?'':`<button class="iconbtn sm" onclick="resolveHard(${c.id})">标记修复</button>`}</div>
+    </div>`;
+  }).join('');
 }
 async function resolveHard(id){ try{ await patch('/hard-cases/'+id+'/resolve?resolved=true'); toast('已标记修复','ok'); await loadEval(); }catch(e){ toast(e.message,'err'); } }
 

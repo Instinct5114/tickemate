@@ -674,6 +674,42 @@ def kb_list(status: Optional[str] = None, limit: int = 200) -> dict:
     return {"entries": list_entries(status, limit), "conflicts": detect_conflicts()}
 
 
+@app.get("/kb/sources")
+def kb_sources() -> dict:
+    """全部正文来源清单（md 切块视角）与登记状态合并。
+
+    为什么单独给这个接口：注册表只存"已登记"的元信息，线上库没登记过任何
+    条目时 /kb/entries 返回空，页面既看不到 38 条正文来源，也没有任何可点的
+    登记/发布入口。这里把"未登记（默认生效）"的来源也列出来，页面才能对
+    未登记条款执行登记，形成 登记→草稿→发布→下架→注销 的完整闭环。
+    """
+    from .rag import load_kb_chunks
+
+    registry = {e["source"]: e for e in list_entries(limit=1000)}
+    rows: dict[str, dict] = {}
+    for chunk in load_kb_chunks():
+        src = chunk.get("source") or ""
+        if not src:
+            continue
+        row = rows.setdefault(src, {
+            "source": src, "chars": 0, "registered": False, "status": "unregistered",
+            "version": None, "priority": 0, "effective_from": None,
+            "effective_to": None, "updated_at": None, "change_note": "",
+        })
+        row["chars"] += len(chunk.get("text") or "")
+    for src, row in rows.items():
+        entry = registry.get(src)
+        if entry:
+            row.update({
+                "registered": True, "status": entry["status"], "version": entry["version"],
+                "priority": entry["priority"], "effective_from": entry["effective_from"],
+                "effective_to": entry["effective_to"], "updated_at": entry["updated_at"],
+                "change_note": entry["change_note"],
+            })
+    return {"total": len(rows), "registered": sum(1 for r in rows.values() if r["registered"]),
+            "sources": list(rows.values())}
+
+
 @app.post("/kb/entries")
 def kb_upsert(
     source: str,

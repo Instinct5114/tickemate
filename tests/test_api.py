@@ -70,3 +70,18 @@ def test_prompts_overview_does_not_expose_prompt_body():
         assert "content" not in meta
         assert meta.get("version")
     assert "content" not in json.dumps(res, ensure_ascii=False)
+
+
+def test_kb_sources_lists_unregistered_markdown_sources():
+    """页面要能对未登记条款执行登记：接口必须列出 md 切块来源并标明登记状态。"""
+    r = client.get("/kb/sources")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["total"] >= 30
+    assert len(data["sources"]) == data["total"]
+    for key in ("source", "chars", "registered", "status"):
+        assert key in data["sources"][0]
+    unregistered = [x for x in data["sources"] if not x["registered"]]
+    assert unregistered, "应存在未登记来源（未登记按默认生效，但页面要有登记入口）"
+    assert all(x["status"] == "unregistered" and x["version"] is None for x in unregistered)
+    assert any(x["chars"] > 0 for x in data["sources"])
