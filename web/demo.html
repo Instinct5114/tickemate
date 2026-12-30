@@ -1026,9 +1026,10 @@ function setHumanNotice(text, status){
   }
   if(!humanNoticeEl||!document.body.contains(humanNoticeEl)){
     humanNoticeEl=document.createElement('div'); humanNoticeEl.className='notice';
-    $('chat-body').appendChild(humanNoticeEl);
   }
   humanNoticeEl.textContent=text;
+  // 复用已有提示条时置底，避免它卡在历史消息中间
+  $('chat-body').appendChild(humanNoticeEl);
   lastNoticeStatus=status||'pending';
   $('chat-body').scrollTop=1e6;
 }
@@ -1178,6 +1179,18 @@ $('chat-send').onclick=sendUser;
 
 /* ---------------- 人工队列 ---------------- */
 let selectedQueue=null, humanItems=[], humanPage=1, panelPollTimer=null, lastPanelCount=0;
+// 处置面板草稿按工单 ID 隔离：同一工单刷新或切回时保留，切换新工单不串台
+let panelDrafts={};
+function savePanelDraft(){
+  if(!selectedQueue) return;
+  panelDrafts[selectedQueue.id]={
+    assignee:($('q-assignee')&&$('q-assignee').value)||'',
+    resolution:($('q-resolution')&&$('q-resolution').value)||'',
+    returnReason:($('q-return-reason')&&$('q-return-reason').value)||''};
+}
+function resetPanelDraft(id){
+  if(id!=null) delete panelDrafts[id]; else panelDrafts={};
+}
 const HUMAN_PAGE_SIZE=8;
 async function loadHuman(){
   try{
@@ -1283,10 +1296,8 @@ async function selectQueue(id){
   }catch(e){ toast(e.message,'err'); }
 }
 function renderQueuePanel(it){
-  // 面板被新补充刷新时，保留坐席正在填写的内容
-  const prev={assignee:$('q-assignee')&&$('q-assignee').value,
-              resolution:$('q-resolution')&&$('q-resolution').value,
-              returnReason:$('q-return-reason')&&$('q-return-reason').value};
+  // 按工单 ID 取自己的草稿：新工单为空，同一工单刷新/切回保留
+  const prev=panelDrafts[it.id]?{...panelDrafts[it.id]}:{assignee:'',resolution:'',returnReason:''};
   const stLabel=HUMAN_STATUS[it.status]||it.status;
   const closed=(it.status==='resolved'||it.status==='rerun_resolved');
   $('human-sel').textContent='工单 #'+it.id+' · '+stLabel;
@@ -1310,9 +1321,9 @@ function renderQueuePanel(it){
     <div class="field"><label>客户消息记录（共 ${msgs.length} 条，含接管期间全部补充）</label>${msgHtml}</div>
     ${it.status==='resolved'?`<div class="field"><label>已回填的最终回复</label><div class="draft">${esc(plain(it.resolution))}</div></div>`:''}
     ${it.status==='rerun_resolved'?`<div class="field"><label>智能客服重跑后的回复</label><div class="draft">${esc(plain(it.resolution))}</div></div>`:''}
-    <div class="field"><label>坐席名</label><input id="q-assignee" value="${esc(it.assignee||'agent-01')}" ${closed?'disabled':''}></div>
-    <div class="field"><label>处置结果</label><textarea id="q-resolution" style="min-height:66px" placeholder="人工最终回复内容…" ${closed?'disabled':''}></textarea></div>
-    ${canReturn?`<div class="field"><label>退回意见（智能客服重跑时参考）</label><input id="q-return-reason" type="text" placeholder="例如：先按知识库口径答复，不要直接承诺赔付"></div>`:''}
+    <div class="field"><label>坐席名</label><input id="q-assignee" value="${esc(it.assignee||'agent-01')}" oninput="savePanelDraft()" ${closed?'disabled':''}></div>
+    <div class="field"><label>处置结果</label><textarea id="q-resolution" style="min-height:66px" placeholder="人工最终回复内容…" oninput="savePanelDraft()" ${closed?'disabled':''}></textarea></div>
+    ${canReturn?`<div class="field"><label>退回意见（智能客服重跑时参考）</label><input id="q-return-reason" type="text" oninput="savePanelDraft()" placeholder="例如：先按知识库口径答复，不要直接承诺赔付"></div>`:''}
     <div class="toolbar">
       <button class="iconbtn sm" onclick="queueAction('claim')" ${canClaim?'':'disabled'} title="${canClaim?'':'仅待接单或已退回的工单可以接单'}">接单</button>
       <button class="iconbtn ok sm" onclick="queueAction('resolve')" ${canResolve?'':'disabled'} title="${canResolve?'':'工单已结束'}">结单并回流</button>
@@ -1344,6 +1355,7 @@ async function queueAction(act){
         :'已退回待重试';
     }
     toast(msg,'ok');
+    resetPanelDraft(id);
     selectedQueue=await api('/human/queue/'+id);
     renderQueuePanel(selectedQueue);
     await loadHuman();

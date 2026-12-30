@@ -756,7 +756,7 @@ def escalate_node(state: dict) -> dict:
     handoff = escalate_to_human(
         tid, reason, state.get("missing_info", []),
         reason_code=info["reason_code"], evidence=info["evidence"],
-        sla_minutes=info["sla_minutes"],
+        sla_minutes=info["sla_minutes"], order_id=state.get("order_id", ""),
     )
     save_ticket(tid, state.get("raw_text", ""), state.get("category", ""),
                 state.get("confidence", 0.0), True)

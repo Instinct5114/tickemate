@@ -77,7 +77,8 @@ def get_ticket_stats(days: int = 7) -> str:
 def escalate_to_human(ticket_id: str, reason: str,
                       missing_info: Optional[list] = None,
                       reason_code: str = "", evidence: str = "",
-                      sla_minutes: Optional[int] = None) -> dict:
+                      sla_minutes: Optional[int] = None,
+                      order_id: str = "") -> dict:
     """转人工交接单。
 
     注意：这是图里的一个节点，不注册为工具。
@@ -94,11 +95,16 @@ def escalate_to_human(ticket_id: str, reason: str,
         contact = f"{hours} 小时内主动联系您处理"
     # missing_info 里的"问题类型的具体描述"等是给模型/排障用的内部诊断项，
     # 不对客展示；只把真正需要客户配合的信息写进交接话术。
+    # 高风险投诉/赔付已明确诉求，坐席按 SLA 主动联系核实，不再让客户重复补充；
+    # 订单号在登录态已识别时也不再追问。missing_info 仍完整留在交接单供坐席参考。
     internal_tokens = ("问题类型的具体描述", "身份核验", "具体操作步骤")
     public_missing = [
         str(m).strip() for m in (missing_info or [])
         if str(m).strip() and not any(t in str(m) for t in internal_tokens)
+        and not (order_id and "订单号" in str(m))
     ][:3]
+    if reason_code == "POLICY_RISK":
+        public_missing = []
     opening = f"您好，您反馈的问题已转交人工客服，我们会在 {contact}。"
     if public_missing:
         opening += "为加快处理，方便的话请先补充：" + "、".join(public_missing) + "。"

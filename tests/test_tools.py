@@ -54,3 +54,19 @@ def test_kb_search_nonsense_returns_empty():
 def test_escalate_handoff_fields():
     h = escalate_to_human("T-1", "置信度不足", ["订单号"])
     assert h["queue"] and h["sla"] and h["missing_info"] == ["订单号"]
+    assert "订单号" in h["customer_message"]
+
+
+def test_escalate_handoff_customer_message_avoids_redundant_asks():
+    # 高风险投诉/赔付：坐席按 SLA 主动核实，对客不再追问；内部 missing_info 仍留给坐席
+    h = escalate_to_human("T-2", "风险承诺需人工", ["客户投诉的具体原因（如延误、破损、丢件等）", "订单号"],
+                          reason_code="POLICY_RISK", sla_minutes=30)
+    assert "30 分钟" in h["customer_message"]
+    assert "请先补充" not in h["customer_message"]
+    assert len(h["missing_info"]) == 2
+
+    # 非高风险但订单号已由登录态识别：不重复向客户要订单号
+    h2 = escalate_to_human("T-3", "置信度不足", ["订单号", "具体收货时间"], order_id="A1002")
+    assert "订单号" not in h2["customer_message"]
+    assert "具体收货时间" in h2["customer_message"]
+    assert h2["missing_info"] == ["订单号", "具体收货时间"]

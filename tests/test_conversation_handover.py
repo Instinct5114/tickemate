@@ -68,6 +68,9 @@ def test_human_takeover_and_resume_after_resolve():
     assert "30 分钟" in first["customer_reply"]
     assert "confidence=" not in first["customer_reply"]
     assert "问题类型的具体描述" not in first["customer_reply"]
+    # 投诉/赔付已明确诉求，坐席按 SLA 主动联系核实，不再机械追问原因与订单号
+    assert "请先补充" not in first["customer_reply"]
+    assert "订单号" not in first["customer_reply"]
     assert first["draft_reply"] != first["customer_reply"]
 
     # 接管期间补充：不跑 AI、不新建工单、同步给坐席
