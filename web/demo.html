@@ -226,6 +226,22 @@ tr:last-child td{border-bottom:0}tbody tr:hover{background:#fafbfe}
 .bubble.bot.typing{display:flex;gap:5px;align-items:center;padding:13px 15px}
 .bubble.agent{align-self:flex-start;background:#eef6ff;border:1px solid #c7ddf5;border-left:3px solid var(--brand);border-radius:11px;border-bottom-left-radius:3px}
 .bubble-who{font-size:10.5px;font-weight:700;color:var(--brand);margin-bottom:4px}
+.bubble-meta{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:7px;font-size:10px;opacity:.76}
+.bubble.me .bubble-meta{justify-content:flex-end;color:#e2e8f0}
+.bubble-actions{display:flex;gap:5px}
+.bubble-actions button{border:1px solid var(--line);background:#fff;color:var(--muted);
+  font-size:10px;border-radius:5px;padding:1px 7px;cursor:pointer;line-height:1.6}
+.bubble-actions button:hover,.bubble-actions button.on{color:var(--brand);border-color:var(--brand);background:#eff6ff}
+.sat-card{align-self:center;width:min(100%,430px);background:#fff;border:1px solid var(--line);
+  border-radius:10px;padding:11px 14px;font-size:11.5px;color:var(--text)}
+.sat-card .sat-title{font-weight:700;margin-bottom:4px}
+.sat-card .sat-stars{display:flex;gap:5px;margin:7px 0}
+.sat-card .sat-stars button{border:1px solid var(--line);background:#f8fafc;color:var(--muted);
+  border-radius:6px;padding:3px 9px;font-size:11px;cursor:pointer}
+.sat-card .sat-stars button.on{border-color:var(--brand);background:#eff6ff;color:var(--brand);font-weight:700}
+.sat-card input[type=text]{width:100%;margin-bottom:8px}
+.sat-card .sat-foot{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.sat-card .sat-msg{color:var(--muted)}
 .dot{width:6px;height:6px;border-radius:50%;background:#94a3b8;animation:bl 1.2s infinite}
 .dot:nth-child(2){animation-delay:.2s}.dot:nth-child(3){animation-delay:.4s}
 @keyframes bl{0%,60%,100%{opacity:.3}30%{opacity:1}}
@@ -1002,8 +1018,82 @@ function renderWorkbench(d){
 /* ---------------- 用户门户 ---------------- */
 let convHistory=[], currentThread='', sendSeq=0, outbox=[];
 let activeHuman=null, humanPollTimer=null, humanNoticeEl=null, lastShownReply='', lastNoticeStatus='';
+let msgSeq=0, chatVotes={}, chatSatisfactions=[];
 function stopHumanPoll(){
   if(humanPollTimer){ clearInterval(humanPollTimer); humanPollTimer=null; }
+}
+function nowLabel(){ return new Date().toTimeString().slice(0,5); }
+function syncVoteButtons(key, wrap){
+  const vote=chatVotes[key]||'';
+  const targets=wrap?[wrap]:document.querySelectorAll('.bubble-actions[data-msg-key]');
+  targets.forEach(w=>{
+    if(w.getAttribute('data-msg-key')!==key) return;
+    w.querySelectorAll('button').forEach(b=>b.classList.toggle('on', b.dataset.vote===vote));
+  });
+}
+async function voteMsg(key, val, wrap){
+  const next=(chatVotes[key]===val)?'':val;
+  try{
+    await post('/chat/messages/vote',{thread_id:currentThread,msg_key:key,vote:next});
+    chatVotes[key]=next;
+    syncVoteButtons(key, wrap);
+  }catch(e){ toast('反馈提交失败，请稍后重试','err'); }
+}
+async function loadChatFeedback(){
+  try{
+    const r=await api('/chat/feedback?thread_id='+encodeURIComponent(currentThread));
+    chatVotes=r.votes||{}; chatSatisfactions=r.satisfactions||[];
+    document.querySelectorAll('.bubble-actions[data-msg-key]').forEach(w=>
+      syncVoteButtons(w.getAttribute('data-msg-key'), w));
+  }catch(e){ chatVotes={}; chatSatisfactions=[]; }
+}
+function showSatisfaction(queueId){
+  const body=$('chat-body');
+  let card=body.querySelector('.sat-card');
+  const saved=chatSatisfactions.find(s=>Number(s.queue_id)===Number(queueId));
+  let rating=saved?Number(saved.rating):0;
+  const renderStars=()=>{
+    card.querySelectorAll('.sat-stars button').forEach(b=>
+      b.classList.toggle('on', Number(b.dataset.score)===rating));
+  };
+  if(!card){
+    card=document.createElement('div'); card.className='sat-card';
+    const title=document.createElement('div'); title.className='sat-title';
+    title.textContent='人工客服已为您服务，请评价本次处理';
+    const stars=document.createElement('div'); stars.className='sat-stars';
+    for(let n=1;n<=5;n++){
+      const b=document.createElement('button'); b.type='button';
+      b.dataset.score=String(n); b.textContent=n+' 分';
+      b.onclick=()=>{ rating=n; renderStars(); };
+      stars.appendChild(b);
+    }
+    const input=document.createElement('input'); input.type='text';
+    input.maxLength=200; input.placeholder='可选：补充说明（无需填写订单号、手机号）';
+    if(saved) input.value=saved.comment||'';
+    const foot=document.createElement('div'); foot.className='sat-foot';
+    const msg=document.createElement('span'); msg.className='sat-msg';
+    const submit=document.createElement('button'); submit.className='iconbtn primary sm';
+    submit.textContent='提交评价';
+    submit.onclick=async()=>{
+      if(!rating){ toast('请先选择评分','err'); return; }
+      submit.disabled=true;
+      try{
+        await post('/chat/satisfaction',{thread_id:currentThread,queue_id:queueId,
+          rating,comment:input.value.trim()});
+        chatSatisfactions=(chatSatisfactions||[]).filter(s=>Number(s.queue_id)!==Number(queueId));
+        chatSatisfactions.push({queue_id:queueId,rating,comment:input.value.trim()});
+        msg.textContent='感谢您的评价，已记录';
+        toast('评价已提交','ok');
+      }catch(e){ toast('评价提交失败，请稍后重试','err'); }
+      finally{ submit.disabled=false; }
+    };
+    foot.appendChild(msg); foot.appendChild(submit);
+    card.appendChild(title); card.appendChild(stars); card.appendChild(input); card.appendChild(foot);
+    body.appendChild(card);
+  }
+  renderStars();
+  if(saved){ const m=card.querySelector('.sat-msg'); if(m) m.textContent='您已评价 '+rating+' 分，可修改后重新提交'; }
+  body.scrollTop=1e6;
 }
 function humanReplyLabel(it){
   return it.assignee?('人工客服 · '+it.assignee):'人工客服';
@@ -1065,6 +1155,8 @@ async function pollHumanReply(){
       setHumanNotice('人工客服已回复，如有其他问题可继续咨询','resolved');
       activeHuman=null;
       stopHumanPoll();
+      await loadChatFeedback();
+      showSatisfaction(it.id);
     }
     // 坐席退回后 AI 重跑已解决：以智能客服身份下发新回复，不留人工回复气泡
     if(it.status==='rerun_resolved'&&it.resolution&&lastShownReply!==key){
@@ -1097,19 +1189,41 @@ async function onUserChange(){
 function resetConversation(){
   stopHumanPoll();
   activeHuman=null; humanNoticeEl=null; lastShownReply=''; lastNoticeStatus='';
-  outbox=[]; convHistory=[];
+  outbox=[]; convHistory=[]; msgSeq=0; chatVotes={}; chatSatisfactions=[];
   currentThread='U-'+$('login-user').value+'-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,6);
   $('chat-identity').style.display='none'; $('chat-identity').textContent='';
-  $('chat-body').innerHTML='<div class="bubble bot">您好，我是智能客服小 T，请问有什么可以帮您？</div>';
+  $('chat-body').innerHTML='';
+  bubble('bot','您好，我是智能客服小 T，请问有什么可以帮您？','',{noActions:true});
+  loadChatFeedback();
 }
 $('login-user').onchange=()=>{ onUserChange(); resetConversation(); };
 $('btn-newchat').onclick=resetConversation;
 onUserChange(); resetConversation();
-function bubble(cls,text,label){ const b=document.createElement('div'); b.className='bubble '+cls;
+function bubble(cls,text,label,opts){
+  const o=opts||{}, b=document.createElement('div'); b.className='bubble '+cls;
   b.textContent=(cls==='me'?text:plain(text));
   if(label){ const who=document.createElement('div'); who.className='bubble-who'; who.textContent=(label||'人工客服').trim();
     b.insertBefore(who, b.firstChild); }
-  $('chat-body').appendChild(b); $('chat-body').scrollTop=1e6; return b; }
+  const meta=document.createElement('div'); meta.className='bubble-meta';
+  if(cls!=='me'&&!o.noActions){
+    const key=o.msgKey||(currentThread+':'+(++msgSeq));
+    const actions=document.createElement('div'); actions.className='bubble-actions';
+    actions.setAttribute('data-msg-key',key);
+    [['up','有帮助'],['down','没帮助']].forEach(([v,t])=>{
+      const btn=document.createElement('button'); btn.type='button'; btn.dataset.vote=v;
+      btn.textContent=t; btn.onclick=()=>voteMsg(key,v,actions); actions.appendChild(btn);
+    });
+    syncVoteButtons(key, actions);
+    meta.appendChild(actions);
+  }
+  const ts=document.createElement('span'); ts.className='bubble-time'; ts.textContent=nowLabel();
+  meta.appendChild(ts);
+  b.appendChild(meta);
+  const body=$('chat-body');
+  body.appendChild(b);
+  const sc=body.querySelector('.sat-card'); if(sc) body.appendChild(sc);
+  body.scrollTop=1e6; return b;
+}
 function msgStateEl(text, cls, afterEl){
   const s=document.createElement('div'); s.className='msgstate'+(cls?' '+cls:''); s.textContent=text;
   afterEl.after(s); $('chat-body').scrollTop=1e6; return s;

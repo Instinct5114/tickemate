@@ -443,7 +443,7 @@ def init_db(reset: bool = False) -> None:
         if reset:
             for t in ("audit_events", "cost_events", "human_events", "human_queue",
                       "hard_cases", "decisions", "feedback", "tickets", "customers", "orders",
-                      "experiments", "prompt_versions", "prompt_activation_log"):
+                      "chat_feedback", "experiments", "prompt_versions", "prompt_activation_log"):
                 cur.execute(f"DROP TABLE IF EXISTS {t}")
         cur.executescript(SCHEMA)
         # 知识库注册表建表（第②项）。放在这里而非单独入口，保证任何
@@ -453,6 +453,9 @@ def init_db(reset: bool = False) -> None:
         # 人工闭环建表（第④项）
         from .human_loop import init_human_loop
         init_human_loop(cur)
+        # 用户对话反馈（赞踩 + 满意度）
+        from .chat_feedback import init_chat_feedback
+        init_chat_feedback(cur)
         # 内置 prompt 基线登记（第⑨项）：复用同一事务，幂等
         from .prompt_registry import bootstrap_builtin
         bootstrap_builtin(cur)

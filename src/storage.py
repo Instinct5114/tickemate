@@ -20,6 +20,7 @@ from datetime import date, datetime
 from contextlib import contextmanager
 from typing import Any, Iterator, Optional
 
+from .chat_feedback import POSTGRES_SCHEMA as _CHAT_FEEDBACK_PG_SCHEMA
 from .config import settings
 from .logging_conf import log
 
@@ -40,7 +41,7 @@ _PRAGMA = re.compile(r"^\s*PRAGMA\b", re.IGNORECASE)
 _ID_TABLES = frozenset({
     "feedback", "decisions", "hard_cases", "kb_entries", "kb_audit",
     "human_queue", "human_events", "audit_events", "experiments",
-    "prompt_versions", "prompt_activation_log",
+    "chat_feedback", "prompt_versions", "prompt_activation_log",
 })
 
 
@@ -243,6 +244,8 @@ CREATE TABLE IF NOT EXISTS prompt_activation_log (
 );
 CREATE INDEX IF NOT EXISTS idx_prompt_activation_name ON prompt_activation_log(name, id);
 """
+
+POSTGRES_SCHEMA += _CHAT_FEEDBACK_PG_SCHEMA
 
 
 # ------------------------------------------------------------------ DB-API 兼容包装
@@ -449,8 +452,8 @@ def init_postgres_db(reset: bool = False) -> None:
         if reset:
             for t in ("cost_events", "human_events", "human_queue", "hard_cases",
                       "decisions", "feedback", "tickets", "customers", "orders",
-                      "kb_audit", "kb_entries", "experiments", "prompt_versions",
-                      "prompt_activation_log"):
+                      "chat_feedback", "kb_audit", "kb_entries", "experiments",
+                      "prompt_versions", "prompt_activation_log"):
                 cur.execute(f"DROP TABLE IF EXISTS {t}")
         cur.executescript(POSTGRES_SCHEMA)
 

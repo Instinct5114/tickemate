@@ -223,3 +223,19 @@ class HumanActionIn(BaseModel):
     reason: Optional[str] = None
     adopted: Optional[bool] = None
     to_hard_case: Optional[bool] = None
+
+
+class MessageVoteIn(BaseModel):
+    """用户对话中单条回复的赞踩（空 vote 表示取消）。"""
+    thread_id: str
+    msg_key: str
+    vote: str = Field("", description="up / down / 空字符串（取消）")
+    ticket_id: str = ""
+
+
+class SatisfactionIn(BaseModel):
+    """人工结单后的满意度评价。"""
+    thread_id: str
+    queue_id: int
+    rating: int = Field(..., ge=1, le=5)
+    comment: str = ""

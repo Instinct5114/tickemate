@@ -21,6 +21,7 @@ from . import (__version__, audit, gateway, session_keys)
 from .audit import record_event as audit_record
 from .auth_users import ROLE_PERMISSIONS, authenticate
 from .cache import DRAFT_CACHE
+from .chat_feedback import get_thread_feedback, set_satisfaction, vote_message
 from .compliance import compliance_check, delete_subject, purge_expired
 from .config import settings
 from .cost_router import route_info
@@ -39,8 +40,8 @@ from .logging_conf import fallback_counts, log, read_trace, setup_logging
 from .metrics import inc as metric_inc, render as render_metrics
 from .pii import mask_pii
 from .rag import get_kb, load_kb_chunks_managed, rebuild_index
-from .schema import (ExperimentIn, HealthOut, HumanActionIn, PromptVersionIn,
-                     TicketIn, TicketOut)
+from .schema import (ExperimentIn, HealthOut, HumanActionIn, MessageVoteIn,
+                     PromptVersionIn, SatisfactionIn, TicketIn, TicketOut)
 from .security import (auth_info, client_ip_hash, guard, limiter_info,
                        validate_auth_config)
 from . import secret_provider, session_keys, session_state
@@ -479,6 +480,43 @@ def process_ticket(payload: TicketIn, request: Request, _=Depends(guard)) -> Tic
         return out
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=f"处理失败：{e}") from e
+
+
+@app.post("/chat/messages/vote")
+def chat_message_vote(payload: MessageVoteIn, request: Request) -> dict:
+    """对一条 AI / 人工回复点赞或点踩；重复提交同一消息覆盖，空 vote 取消。"""
+    try:
+        out = vote_message(payload.thread_id, payload.msg_key,
+                           payload.vote, payload.ticket_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    audit_record(getattr(request.state, "actor", "anonymous"), "chat.message_vote",
+                 target=payload.msg_key[:64], method="POST", path="/chat/messages/vote",
+                 status=200, detail={"vote": out["vote"]})
+    return out
+
+
+@app.post("/chat/satisfaction")
+def chat_satisfaction(payload: SatisfactionIn, request: Request) -> dict:
+    """人工结单后的满意度评分（1-5），仅已结单人工工单可评价。"""
+    try:
+        out = set_satisfaction(payload.thread_id, payload.queue_id,
+                               payload.rating, payload.comment)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    audit_record(getattr(request.state, "actor", "anonymous"), "chat.satisfaction",
+                 target=str(payload.queue_id), method="POST", path="/chat/satisfaction",
+                 status=200, detail={"rating": out["rating"]})
+    return out
+
+
+@app.get("/chat/feedback")
+def chat_feedback(thread_id: str) -> dict:
+    """回读一个会话内已提交的赞踩与满意度，刷新页面不丢状态。"""
+    try:
+        return get_thread_feedback(thread_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/tickets/stats")

@@ -18,12 +18,14 @@ from .security import auth_info
 # 业务数据表（按 created_at 清理）；知识库条目是资产，不做自动过期删除
 BUSINESS_TABLES = (
     "feedback", "hard_cases", "decisions", "cost_events",
-    "human_events", "human_queue", "tickets", "kb_audit",
+    "human_events", "human_queue", "tickets", "kb_audit", "chat_feedback",
 )
 SUBJECT_TABLES = (
-    "feedback", "hard_cases", "decisions", "cost_events", "human_queue", "tickets",
+    "feedback", "hard_cases", "decisions", "cost_events", "human_queue",
+    "tickets", "chat_feedback",
 )
 PII_COLUMNS = (
+    ("chat_feedback", "comment"),
     ("tickets", "content"),
     ("decisions", "query"),
     ("decisions", "draft_reply"),
