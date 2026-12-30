@@ -27,7 +27,7 @@ from .logging_conf import log
 
 # 监控抓取、健康检查与演示首页公开；其余所有端点由全局依赖 guard 覆盖
 PUBLIC_PATHS = frozenset({
-    "/", "/health", "/metrics", "/docs", "/openapi.json", "/redoc",
+    "/", "/health", "/metrics", "/build", "/docs", "/openapi.json", "/redoc",
     "/session/login",
 })
 

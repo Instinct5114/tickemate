@@ -148,6 +148,9 @@ def test_api_auth_audit_and_compliance_endpoints(isolated_db, monkeypatch):
     with TestClient(app) as client:
         assert client.get("/health").status_code == 200  # 公开
         assert client.get("/health").json()["auth"]["enabled"] is True
+        # 版本核对端点必须公开：验收时用 curl /build 判断是否拉到最新镜像
+        assert client.get("/build").status_code == 200
+        assert client.get("/build").json()["version"]
         assert client.get("/audit/events").status_code == 401  # 全局守卫覆盖读端点
         assert client.get("/compliance/check").status_code == 401
         assert client.get("/audit/events", headers={"Authorization": "Bearer test-key-123"}).status_code == 200

@@ -115,6 +115,7 @@ jobs:
                   return e.code
 
           assert call('/metrics') == 200, "公开 /metrics 必须可读"
+          assert call('/build') == 200, "公开 /build 必须可读，否则无法核对镜像版本"
           assert call('/tickets/process', payload={'ticket_id': 'T-CI', 'content': '退款'}) == 401
           assert call('/tickets/process', key='ci-smoke-key',
                       payload={'ticket_id': 'T-CI', 'content': '退款'}) == 200
