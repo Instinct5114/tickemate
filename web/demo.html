@@ -1017,7 +1017,7 @@ function renderWorkbench(d){
 
 /* ---------------- 用户门户 ---------------- */
 let convHistory=[], currentThread='', sendSeq=0, outbox=[];
-let activeHuman=null, humanPollTimer=null, humanNoticeEl=null, lastShownReply='', lastNoticeStatus='';
+let activeHuman=null, humanPollTimer=null, humanNoticeEl=null, lastShownReply='', lastNoticeStatus='', lastNoticeKey='';
 let msgSeq=0, chatVotes={}, chatSatisfactions=[];
 function stopHumanPoll(){
   if(humanPollTimer){ clearInterval(humanPollTimer); humanPollTimer=null; }
@@ -1111,7 +1111,7 @@ function updateIdentity(d){
 function setHumanNotice(text, status){
   if(!text){
     if(humanNoticeEl&&document.body.contains(humanNoticeEl)) humanNoticeEl.remove();
-    humanNoticeEl=null; lastNoticeStatus='';
+    humanNoticeEl=null; lastNoticeStatus=''; lastNoticeKey='';
     return;
   }
   if(!humanNoticeEl||!document.body.contains(humanNoticeEl)){
@@ -1121,6 +1121,7 @@ function setHumanNotice(text, status){
   // 复用已有提示条时置底，避免它卡在历史消息中间
   $('chat-body').appendChild(humanNoticeEl);
   lastNoticeStatus=status||'pending';
+  lastNoticeKey=(status||'pending')+':local';
   $('chat-body').scrollTop=1e6;
 }
 async function pollHumanReply(){
@@ -1134,18 +1135,22 @@ async function pollHumanReply(){
     // 只接收本轮会话创建的工单，避免命中同 thread 的历史已结工单、弹出无关人工回复
     if(activeHuman&&activeHuman.id&&it.id!==activeHuman.id) return;
     activeHuman=it;
-    // 接管期"补充已同步给坐席"是比等待接单更具体的即时反馈，不被轮询抹掉
+    // 接管期"补充已同步给坐席"是比等待接单更具体的即时反馈，不被轮询抹掉；
+    // 排队位置或坐席变化时也要刷新提示，让客户实时看到进度。
+    const pos=Number(it.queue_position||0), total=Number(it.pending_total||0);
+    const posKey=it.status+':'+pos+':'+total+':'+(it.assignee||'');
     const keepTakeover=(it.status==='pending'&&lastNoticeStatus==='takeover');
-    if(humanNoticeEl&&it.status!==lastNoticeStatus&&!keepTakeover){
-      lastNoticeStatus=it.status;
+    if(humanNoticeEl&&posKey!==lastNoticeKey&&!keepTakeover){
+      lastNoticeStatus=it.status; lastNoticeKey=posKey;
       const sla=it.sla_minutes?(it.sla_minutes<60?(it.sla_minutes+' 分钟'):(Math.floor(it.sla_minutes/60)+' 小时')):'';
-      const tips={pending:'当前由人工客服为您服务，'+(sla?('预计 '+sla+'内回复您'):'正在等待坐席接单'),
+      const queue=pos>0?('；当前排队第 '+pos+' 位，共 '+total+' 单待接单'):'';
+      const tips={pending:'当前由人工客服为您服务，'+(sla?('预计 '+sla+'内回复您'):'正在等待坐席接单')+queue,
         claimed:'当前由人工客服为您服务，'+(it.assignee?('坐席 '+it.assignee+' 正在为您处理'):'正在为您处理'),
         returned:'工单已退回重新核查，处理完成后会在这里回复您',
         rerun_resolved:'智能客服已重新核实并回复',
         resolved:'人工客服已回复，如有其他问题可继续咨询'};
       humanNoticeEl.textContent=tips[it.status]||humanNoticeEl.textContent;
-    }
+    }else if(keepTakeover){ lastNoticeKey=posKey; }
     const key=it.id+':'+(it.resolved_at||'')+':'+(it.resolution||'');
     if(it.status==='resolved'&&it.resolution&&lastShownReply!==key){
       lastShownReply=key;
@@ -1188,7 +1193,7 @@ async function onUserChange(){
 }
 function resetConversation(){
   stopHumanPoll();
-  activeHuman=null; humanNoticeEl=null; lastShownReply=''; lastNoticeStatus='';
+  activeHuman=null; humanNoticeEl=null; lastShownReply=''; lastNoticeStatus=''; lastNoticeKey='';
   outbox=[]; convHistory=[]; msgSeq=0; chatVotes={}; chatSatisfactions=[];
   currentThread='U-'+$('login-user').value+'-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,6);
   $('chat-identity').style.display='none'; $('chat-identity').textContent='';

@@ -391,3 +391,24 @@ def test_ticket_process_links_human_queue_and_reply(tmp_db):
 
         # 未知会话返回空，不报 404
         assert client.get("/human/queue/ticket/not-exist").json()["item"] is None
+
+
+def test_queue_position_reflects_live_pending_order(tmp_db):
+    """接管态排队位置必须随真实待接单队列变化，不是写死的假数字。"""
+    from src import human_loop as hl
+
+    q1 = hl.enqueue(0, "T-Q1", "问题1", reason_code="LOW_CONFIDENCE")
+    q2 = hl.enqueue(0, "T-Q2", "问题2", reason_code="LOW_CONFIDENCE")
+    q3 = hl.enqueue(0, "T-Q3", "问题3", reason_code="LOW_CONFIDENCE")
+    i2 = hl.get_queue_item(q2)
+    assert (i2["queue_position"], i2["pending_total"]) == (2, 3)
+    assert hl.get_queue_item(q1)["queue_position"] == 1
+    assert hl.get_queue_item(q3)["queue_position"] == 3
+
+    hl.claim(q1, "agent-01")
+    i2 = hl.get_queue_item(q2)
+    assert (i2["queue_position"], i2["pending_total"]) == (1, 2)
+    hl.claim(q2, "agent-01")
+    assert hl.get_queue_item(q2)["queue_position"] == 0
+    hl.resolve(q2, "已处理", actor="agent-01")
+    assert hl.get_queue_item(q2)["pending_total"] == 1

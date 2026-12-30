@@ -337,6 +337,20 @@ def _supplements_from_events(events: list[dict]) -> list[dict]:
     ]
 
 
+def _queue_position(conn, item: dict) -> tuple[int, int]:
+    """待接单排队位置与队列长度；只有 pending 有排位，已接单/已结单为 0。"""
+    total = int(conn.execute(
+        "SELECT COUNT(*) FROM human_queue WHERE status='pending'"
+    ).fetchone()[0])
+    if item.get("status") != "pending":
+        return 0, total
+    ahead = int(conn.execute(
+        "SELECT COUNT(*) FROM human_queue WHERE status='pending' AND id < ?",
+        (item["id"],),
+    ).fetchone()[0])
+    return ahead + 1, total
+
+
 def get_queue_item(queue_id: int) -> dict | None:
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM human_queue WHERE id=?", (queue_id,)).fetchone()
@@ -346,7 +360,8 @@ def get_queue_item(queue_id: int) -> dict | None:
             "SELECT action, actor, detail, created_at FROM human_events"
             " WHERE queue_id=? ORDER BY id", (queue_id,)
         ).fetchall()
-    item = _sla_fields(dict(row))
+        item = _sla_fields(dict(row))
+        item["queue_position"], item["pending_total"] = _queue_position(conn, item)
     item["events"] = [dict(e) for e in events]
     item["supplements"] = _supplements_from_events(item["events"])
     return item
