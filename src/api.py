@@ -21,7 +21,8 @@ from . import (__version__, audit, gateway, session_keys)
 from .audit import record_event as audit_record
 from .auth_users import ROLE_PERMISSIONS, authenticate
 from .cache import DRAFT_CACHE
-from .chat_feedback import get_thread_feedback, set_satisfaction, vote_message
+from .chat_feedback import (chat_feedback_stats, get_thread_feedback,
+                            set_satisfaction, vote_message)
 from .compliance import compliance_check, delete_subject, purge_expired
 from .config import settings
 from .cost_router import route_info
@@ -33,7 +34,8 @@ from .db import (add_hard_case, cost_stats, feedback_stats, feedback_stats_by_ve
                  resolve_hard_case, save_feedback, save_feedback_with_context, ticket_stats)
 from .graph import run_ticket
 from .human_loop import (REASON_POLICY, add_note, claim, get_queue_item,
-                         latest_by_ticket, list_queue, queue_stats, resolve, return_to_ai)
+                         latest_by_ticket, list_queue, queue_stats, reply as human_reply,
+                         resolve, return_to_ai)
 from .kb_registry import (archive, audit_log, delete_entry, detect_conflicts,
                           list_entries, publish, upsert_entry)
 from .logging_conf import fallback_counts, log, read_trace, setup_logging
@@ -487,12 +489,14 @@ def chat_message_vote(payload: MessageVoteIn, request: Request) -> dict:
     """对一条 AI / 人工回复点赞或点踩；重复提交同一消息覆盖，空 vote 取消。"""
     try:
         out = vote_message(payload.thread_id, payload.msg_key,
-                           payload.vote, payload.ticket_id)
+                           payload.vote, payload.ticket_id,
+                           payload.decision_id, payload.speaker, payload.reply_text)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     audit_record(getattr(request.state, "actor", "anonymous"), "chat.message_vote",
                  target=payload.msg_key[:64], method="POST", path="/chat/messages/vote",
-                 status=200, detail={"vote": out["vote"]})
+                 status=200, detail={"vote": out["vote"],
+                                     "hard_case_id": out["hard_case_id"]})
     return out
 
 
@@ -506,7 +510,8 @@ def chat_satisfaction(payload: SatisfactionIn, request: Request) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     audit_record(getattr(request.state, "actor", "anonymous"), "chat.satisfaction",
                  target=str(payload.queue_id), method="POST", path="/chat/satisfaction",
-                 status=200, detail={"rating": out["rating"]})
+                 status=200, detail={"rating": out["rating"],
+                                     "hard_case_id": out["hard_case_id"]})
     return out
 
 
@@ -576,8 +581,10 @@ def _readable_hard_case_error(fn):
 @app.get("/feedback/stats")
 @_readable_hard_case_error
 def feedback_overview() -> dict:
-    """反馈闭环看板：总量/采纳率/分类分布。"""
-    return feedback_stats()
+    """反馈闭环看板：总量/采纳率/分类分布 + 用户侧赞踩与满意度。"""
+    out = feedback_stats()
+    out["chat_feedback"] = chat_feedback_stats()
+    return out
 
 
 @app.get("/feedback/stats/by-version")
@@ -607,6 +614,11 @@ def decision_detail(decision_id: int) -> dict:
         d["hard_cases"] = [dict(r) for r in conn.execute(
             "SELECT id, decision_id, reason, resolved, resolved_by, resolved_at,"
             " resolved_note, last_check_result, created_at FROM hard_cases"
+            " WHERE decision_id=? ORDER BY id DESC", (decision_id,)
+        ).fetchall()]
+        d["chat_feedback"] = [dict(r) for r in conn.execute(
+            "SELECT kind, msg_key, vote, rating, comment, queue_id, hard_case_id,"
+            " speaker, reply_text, updated_at FROM chat_feedback"
             " WHERE decision_id=? ORDER BY id DESC", (decision_id,)
         ).fetchall()]
     return d
@@ -752,6 +764,20 @@ def human_note(queue_id: int, note: str = "", actor: str = "",
     actor = _body_value(actor, body, "actor", "")
     try:
         return {"ok": True, "item": add_note(queue_id, mask_pii(note), actor)}
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/human/queue/{queue_id}/reply")
+def human_reply_to_customer(queue_id: int, resolution: str = "", actor: str = "",
+                            body: Optional[HumanActionIn] = None, _=Depends(guard)) -> dict:
+    """人工中间回复：送达客户并保持接管中，不结单、不回流反馈/难例。"""
+    resolution = _body_value(resolution, body, "resolution", "")
+    actor = _body_value(actor, body, "actor", "")
+    try:
+        return {"ok": True, "item": human_reply(queue_id, resolution, actor)}
     except KeyError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except ValueError as e:

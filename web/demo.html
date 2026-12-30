@@ -232,6 +232,7 @@ tr:last-child td{border-bottom:0}tbody tr:hover{background:#fafbfe}
 .bubble-actions button{border:1px solid var(--line);background:#fff;color:var(--muted);
   font-size:10px;border-radius:5px;padding:1px 7px;cursor:pointer;line-height:1.6}
 .bubble-actions button:hover,.bubble-actions button.on{color:var(--brand);border-color:var(--brand);background:#eff6ff}
+.vote-note{font-size:10px;color:var(--muted)}
 .sat-card{align-self:center;width:min(100%,430px);background:#fff;border:1px solid var(--line);
   border-radius:10px;padding:11px 14px;font-size:11.5px;color:var(--text)}
 .sat-card .sat-title{font-weight:700;margin-bottom:4px}
@@ -242,6 +243,8 @@ tr:last-child td{border-bottom:0}tbody tr:hover{background:#fafbfe}
 .sat-card input[type=text]{width:100%;margin-bottom:8px}
 .sat-card .sat-foot{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .sat-card .sat-msg{color:var(--muted)}
+.sat-receipt{align-self:center;font-size:10.5px;color:var(--ok);background:#f0fdf4;border:1px solid #bbf7d0;border-radius:20px;padding:3px 12px}
+.handoff-card{align-self:center;max-width:86%;background:#f8fafc;border:1px dashed #cbd5e1;border-radius:9px;padding:7px 12px;font-size:11.5px;color:var(--muted)}
 .dot{width:6px;height:6px;border-radius:50%;background:#94a3b8;animation:bl 1.2s infinite}
 .dot:nth-child(2){animation-delay:.2s}.dot:nth-child(3){animation-delay:.4s}
 @keyframes bl{0%,60%,100%{opacity:.3}30%{opacity:1}}
@@ -758,7 +761,7 @@ function reqHeaders(extra={}){ return Object.assign({'Content-Type':'application
 function forceLogin(clearPassword=true){
   $('login-overlay').classList.remove('hide');
   const badge=$('user-badge'); if(badge) badge.textContent='未登录';
-  if(clearPassword) $('login-password').value='';
+  if(clearPassword){ const p=$('login-password'); if(p) p.value=''; }
 }
 function errText(data, fallback){
   const zh=s=>String(s||'').replace(/String should have at least \d+ characters/g,'内容不能为空')
@@ -1018,7 +1021,8 @@ function renderWorkbench(d){
 /* ---------------- 用户门户 ---------------- */
 let convHistory=[], currentThread='', sendSeq=0, outbox=[];
 let activeHuman=null, humanPollTimer=null, humanNoticeEl=null, lastShownReply='', lastNoticeStatus='', lastNoticeKey='';
-let msgSeq=0, chatVotes={}, chatSatisfactions=[];
+let msgSeq=0, chatVotes={}, chatSatisfactions=[], chatBubbleMeta={}, lastDecisionId=0;
+let shownReplyKeys={}, shownHandoffKey='';
 function stopHumanPoll(){
   if(humanPollTimer){ clearInterval(humanPollTimer); humanPollTimer=null; }
 }
@@ -1033,10 +1037,18 @@ function syncVoteButtons(key, wrap){
 }
 async function voteMsg(key, val, wrap){
   const next=(chatVotes[key]===val)?'':val;
+  const meta=chatBubbleMeta[key]||{};
   try{
-    await post('/chat/messages/vote',{thread_id:currentThread,msg_key:key,vote:next});
+    await post('/chat/messages/vote',{thread_id:currentThread,ticket_id:currentThread,
+      msg_key:key,vote:next,decision_id:meta.decisionId||0,
+      speaker:meta.speaker||'ai',reply_text:meta.text||''});
     chatVotes[key]=next;
     syncVoteButtons(key, wrap);
+    let note=wrap&&wrap.querySelector('.vote-note');
+    if(next==='down'){
+      if(!note){ note=document.createElement('span'); note.className='vote-note'; wrap.appendChild(note); }
+      note.textContent='已记录，进入质量复盘';
+    }else if(note){ note.remove(); }
   }catch(e){ toast('反馈提交失败，请稍后重试','err'); }
 }
 async function loadChatFeedback(){
@@ -1047,52 +1059,60 @@ async function loadChatFeedback(){
       syncVoteButtons(w.getAttribute('data-msg-key'), w));
   }catch(e){ chatVotes={}; chatSatisfactions=[]; }
 }
+function renderSatReceipt(queueId, rating){
+  const body=$('chat-body');
+  body.querySelectorAll('.sat-card').forEach(c=>c.remove());
+  let r=body.querySelector('.sat-receipt[data-queue-id="'+Number(queueId)+'"]');
+  if(!r){
+    r=document.createElement('div'); r.className='sat-receipt';
+    r.dataset.queueId=String(queueId); body.appendChild(r);
+  }
+  r.textContent='已评价 '+Number(rating)+' 分，感谢您的反馈';
+  body.scrollTop=1e6;
+}
 function showSatisfaction(queueId){
   const body=$('chat-body');
-  let card=body.querySelector('.sat-card');
-  const saved=chatSatisfactions.find(s=>Number(s.queue_id)===Number(queueId));
-  let rating=saved?Number(saved.rating):0;
+  const saved=(chatSatisfactions||[]).find(s=>Number(s.queue_id)===Number(queueId));
+  // 已评价过或评价卡片已在：不再反复弹出，提交一次即收起为一条回执
+  if(saved){ renderSatReceipt(queueId, saved.rating); return; }
+  if(body.querySelector('.sat-card')) return;
+  let rating=0;
+  const card=document.createElement('div'); card.className='sat-card';
+  const title=document.createElement('div'); title.className='sat-title';
+  title.textContent='人工客服已为您服务，请评价本次处理';
+  const stars=document.createElement('div'); stars.className='sat-stars';
   const renderStars=()=>{
-    card.querySelectorAll('.sat-stars button').forEach(b=>
+    stars.querySelectorAll('button').forEach(b=>
       b.classList.toggle('on', Number(b.dataset.score)===rating));
   };
-  if(!card){
-    card=document.createElement('div'); card.className='sat-card';
-    const title=document.createElement('div'); title.className='sat-title';
-    title.textContent='人工客服已为您服务，请评价本次处理';
-    const stars=document.createElement('div'); stars.className='sat-stars';
-    for(let n=1;n<=5;n++){
-      const b=document.createElement('button'); b.type='button';
-      b.dataset.score=String(n); b.textContent=n+' 分';
-      b.onclick=()=>{ rating=n; renderStars(); };
-      stars.appendChild(b);
-    }
-    const input=document.createElement('input'); input.type='text';
-    input.maxLength=200; input.placeholder='可选：补充说明（无需填写订单号、手机号）';
-    if(saved) input.value=saved.comment||'';
-    const foot=document.createElement('div'); foot.className='sat-foot';
-    const msg=document.createElement('span'); msg.className='sat-msg';
-    const submit=document.createElement('button'); submit.className='iconbtn primary sm';
-    submit.textContent='提交评价';
-    submit.onclick=async()=>{
-      if(!rating){ toast('请先选择评分','err'); return; }
-      submit.disabled=true;
-      try{
-        await post('/chat/satisfaction',{thread_id:currentThread,queue_id:queueId,
-          rating,comment:input.value.trim()});
-        chatSatisfactions=(chatSatisfactions||[]).filter(s=>Number(s.queue_id)!==Number(queueId));
-        chatSatisfactions.push({queue_id:queueId,rating,comment:input.value.trim()});
-        msg.textContent='感谢您的评价，已记录';
-        toast('评价已提交','ok');
-      }catch(e){ toast('评价提交失败，请稍后重试','err'); }
-      finally{ submit.disabled=false; }
-    };
-    foot.appendChild(msg); foot.appendChild(submit);
-    card.appendChild(title); card.appendChild(stars); card.appendChild(input); card.appendChild(foot);
-    body.appendChild(card);
+  for(let n=1;n<=5;n++){
+    const b=document.createElement('button'); b.type='button';
+    b.dataset.score=String(n); b.textContent=n+' 分';
+    b.onclick=()=>{ rating=n; renderStars(); };
+    stars.appendChild(b);
   }
-  renderStars();
-  if(saved){ const m=card.querySelector('.sat-msg'); if(m) m.textContent='您已评价 '+rating+' 分，可修改后重新提交'; }
+  const input=document.createElement('input'); input.type='text';
+  input.maxLength=200; input.placeholder='可选：补充说明（无需填写订单号、手机号）';
+  const foot=document.createElement('div'); foot.className='sat-foot';
+  const msg=document.createElement('span'); msg.className='sat-msg';
+  const submit=document.createElement('button'); submit.className='iconbtn primary sm';
+  submit.textContent='提交评价';
+  submit.onclick=async()=>{
+    if(!rating){ toast('请先选择评分','err'); return; }
+    submit.disabled=true;
+    try{
+      await post('/chat/satisfaction',{thread_id:currentThread,queue_id:queueId,
+        rating,comment:input.value.trim()});
+      chatSatisfactions=(chatSatisfactions||[]).filter(s=>Number(s.queue_id)!==Number(queueId));
+      chatSatisfactions.push({queue_id:queueId,rating,comment:input.value.trim()});
+      renderSatReceipt(queueId, rating);
+      toast('评价已提交，已联动至质量复盘','ok');
+    }catch(e){ toast('评价提交失败，请稍后重试','err'); }
+    finally{ submit.disabled=false; }
+  };
+  foot.appendChild(msg); foot.appendChild(submit);
+  card.appendChild(title); card.appendChild(stars); card.appendChild(input); card.appendChild(foot);
+  body.appendChild(card);
   body.scrollTop=1e6;
 }
 function humanReplyLabel(it){
@@ -1135,43 +1155,56 @@ async function pollHumanReply(){
     // 只接收本轮会话创建的工单，避免命中同 thread 的历史已结工单、弹出无关人工回复
     if(activeHuman&&activeHuman.id&&it.id!==activeHuman.id) return;
     activeHuman=it;
-    // 接管期"补充已同步给坐席"是比等待接单更具体的即时反馈，不被轮询抹掉；
-    // 排队位置或坐席变化时也要刷新提示，让客户实时看到进度。
+    lastDecisionId=Number(it.decision_id||0)||lastDecisionId;
+    // 人工每条对客回复都有事件号：按事件逐条下发，不因 status=claimed 而漏掉，
+    // 也不再靠 resolution 文本猜测是否已展示；接管中保持人工会话，不让 AI 抢答。
+    const replies=Array.isArray(it.replies)?it.replies:[];
+    let newReply=false;
+    for(const rp of replies){
+      if(!rp.content||shownReplyKeys['ev:'+rp.event_id]) continue;
+      shownReplyKeys['ev:'+rp.event_id]=true; newReply=true;
+      bubble('agent', rp.content, humanReplyLabel(it),
+        {msgKey:currentThread+':ev'+rp.event_id});
+      convHistory.push({role:'assistant',content:plain(rp.content),speaker:'human'});
+      await loadChatFeedback();
+    }
+    if(it.status==='resolved'){
+      // 结单事件已在 replies 里下发；只有到这里才结束接管并弹出一次满意度
+      setHumanNotice('人工客服已回复并结单，如有其他问题可继续咨询','resolved');
+      activeHuman=null;
+      stopHumanPoll();
+      await loadChatFeedback();
+      showSatisfaction(it.id);
+      return;
+    }
+    if(it.status==='rerun_resolved'){
+      const rkey=it.id+':rerun:'+(it.resolved_at||'');
+      if(it.resolution&&lastShownReply!==rkey){
+        lastShownReply=rkey;
+        bubble('bot', it.resolution, '智能客服（重新核实）');
+        convHistory.push({role:'assistant',content:plain(it.resolution),speaker:'ai'});
+      }
+      setHumanNotice('智能客服已重新核实并回复','rerun_resolved');
+      activeHuman=null;
+      stopHumanPoll();
+      return;
+    }
+    // 接管期提示随排队位置/坐席变化刷新，但已弹出的中间回复不再反复刷屏提示
     const pos=Number(it.queue_position||0), total=Number(it.pending_total||0);
     const posKey=it.status+':'+pos+':'+total+':'+(it.assignee||'');
     const keepTakeover=(it.status==='pending'&&lastNoticeStatus==='takeover');
-    if(humanNoticeEl&&posKey!==lastNoticeKey&&!keepTakeover){
+    if(newReply&&it.status!=='resolved'){
+      setHumanNotice('人工客服已回复，您可继续补充，坐席会继续为您服务','claimed');
+      lastNoticeKey=it.status+':'+pos+':'+total+':'+(it.assignee||'')+':reply';
+    }else if(humanNoticeEl&&posKey!==lastNoticeKey&&!keepTakeover){
       lastNoticeStatus=it.status; lastNoticeKey=posKey;
       const sla=it.sla_minutes?(it.sla_minutes<60?(it.sla_minutes+' 分钟'):(Math.floor(it.sla_minutes/60)+' 小时')):'';
       const queue=pos>0?('；当前排队第 '+pos+' 位，共 '+total+' 单待接单'):'';
       const tips={pending:'当前由人工客服为您服务，'+(sla?('预计 '+sla+'内回复您'):'正在等待坐席接单')+queue,
         claimed:'当前由人工客服为您服务，'+(it.assignee?('坐席 '+it.assignee+' 正在为您处理'):'正在为您处理'),
-        returned:'工单已退回重新核查，处理完成后会在这里回复您',
-        rerun_resolved:'智能客服已重新核实并回复',
-        resolved:'人工客服已回复，如有其他问题可继续咨询'};
+        returned:'工单已退回重新核查，处理完成后会在这里回复您'};
       humanNoticeEl.textContent=tips[it.status]||humanNoticeEl.textContent;
     }else if(keepTakeover){ lastNoticeKey=posKey; }
-    const key=it.id+':'+(it.resolved_at||'')+':'+(it.resolution||'');
-    if(it.status==='resolved'&&it.resolution&&lastShownReply!==key){
-      lastShownReply=key;
-      bubble('agent', it.resolution, humanReplyLabel(it));
-      // 人工回复带 speaker=human 写进多轮历史：下一轮 AI 知道人工说过什么
-      convHistory.push({role:'assistant',content:plain(it.resolution),speaker:'human'});
-      setHumanNotice('人工客服已回复，如有其他问题可继续咨询','resolved');
-      activeHuman=null;
-      stopHumanPoll();
-      await loadChatFeedback();
-      showSatisfaction(it.id);
-    }
-    // 坐席退回后 AI 重跑已解决：以智能客服身份下发新回复，不留人工回复气泡
-    if(it.status==='rerun_resolved'&&it.resolution&&lastShownReply!==key){
-      lastShownReply=key;
-      bubble('bot', it.resolution, '智能客服（重新核实）');
-      convHistory.push({role:'assistant',content:plain(it.resolution),speaker:'ai'});
-      setHumanNotice('智能客服已重新核实并回复','rerun_resolved');
-      activeHuman=null;
-      stopHumanPoll();
-    }
   }catch(e){ /* 轮询失败不打断对话 */ }
 }
 function startHumanPoll(){
@@ -1195,6 +1228,7 @@ function resetConversation(){
   stopHumanPoll();
   activeHuman=null; humanNoticeEl=null; lastShownReply=''; lastNoticeStatus=''; lastNoticeKey='';
   outbox=[]; convHistory=[]; msgSeq=0; chatVotes={}; chatSatisfactions=[];
+  chatBubbleMeta={}; lastDecisionId=0; shownReplyKeys={}; shownHandoffKey='';
   currentThread='U-'+$('login-user').value+'-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,6);
   $('chat-identity').style.display='none'; $('chat-identity').textContent='';
   $('chat-body').innerHTML='';
@@ -1212,6 +1246,8 @@ function bubble(cls,text,label,opts){
   const meta=document.createElement('div'); meta.className='bubble-meta';
   if(cls!=='me'&&!o.noActions){
     const key=o.msgKey||(currentThread+':'+(++msgSeq));
+    chatBubbleMeta[key]={speaker:cls==='agent'?'human':'ai',
+      text:plain(text).slice(0,300),decisionId:lastDecisionId};
     const actions=document.createElement('div'); actions.className='bubble-actions';
     actions.setAttribute('data-msg-key',key);
     [['up','有帮助'],['down','没帮助']].forEach(([v,t])=>{
@@ -1227,6 +1263,7 @@ function bubble(cls,text,label,opts){
   const body=$('chat-body');
   body.appendChild(b);
   const sc=body.querySelector('.sat-card'); if(sc) body.appendChild(sc);
+  body.querySelectorAll('.sat-receipt').forEach(r=>body.appendChild(r));
   body.scrollTop=1e6; return b;
 }
 function msgStateEl(text, cls, afterEl){
@@ -1256,15 +1293,17 @@ async function dispatchOne(item){
     if(item.tid===currentThread){
       const d=item.result;
       item.state.className='msgstate ok'; item.state.textContent='已同步给坐席';
-      if(lastNoticeStatus!=='takeover') setHumanNotice('当前由人工客服为您服务，您的补充已同步给坐席','takeover');
+      // 已经有交接/坐席处理提示时不覆盖，避免反复弹出"30分钟联系"或抹掉服务状态
+      if(lastNoticeStatus!=='takeover'&&lastNoticeStatus!=='pending'&&lastNoticeStatus!=='claimed')
+        setHumanNotice('当前由人工客服为您服务，您的补充已同步给坐席','takeover');
       activeHuman={id:d.human_queue_id||0,status:'pending'};
       startHumanPoll();
     }
     return;
   }
-  flushOutbox();
+  await flushOutbox();
 }
-function flushOutbox(){
+async function flushOutbox(){
   while(outbox.length&&outbox[0].done){
     const item=outbox.shift();
     if(item.tid!==currentThread) continue;
@@ -1281,16 +1320,30 @@ function flushOutbox(){
     }
     const d=item.result;
     updateIdentity(d);
+    lastDecisionId=Number(d.decision_id||0)||lastDecisionId;
     if(lastNoticeStatus==='resolved'||lastNoticeStatus==='rerun_resolved') setHumanNotice('');
     if(Array.isArray(d.conversation)&&d.conversation.length>=convHistory.length)
       convHistory=d.conversation.map(x=>({role:x.role,content:x.content,speaker:x.speaker||'ai'}));
-    item.state.className='msgstate ok'; item.state.textContent='已回复';
-    bubble('bot',d.customer_reply||d.draft_reply||'已收到您的问题，正在核实。');
     if(d.need_human){
-      const sla=(d.handoff&&d.handoff.sla)?String(d.handoff.sla).replace('响应','').trim():'';
-      setHumanNotice('已转交人工客服，'+(sla?('预计 '+sla+'回复您'):'坐席会尽快回复您'),'pending');
+      // 转人工交接不是 AI 的结论：用一次性的系统交接卡呈现真实 SLA，
+      // 不再 bubble('bot', draft_reply) 冒充 AI 回答，也不重复承诺联系时间。
+      item.state.className='msgstate ok'; item.state.textContent='已转交人工';
+      const hkey=String(d.human_queue_id||0);
+      if(hkey&&hkey!=='0'&&shownHandoffKey!==hkey){
+        shownHandoffKey=hkey;
+        const card=document.createElement('div'); card.className='handoff-card';
+        card.textContent=plain((d.handoff&&d.handoff.suggested_opening)
+          ||d.customer_reply||'已转交人工客服，坐席将尽快为您服务。');
+        $('chat-body').appendChild(card);
+        $('chat-body').scrollTop=1e6;
+      }
+      setHumanNotice('当前由人工客服为您服务，等待坐席接单','pending');
       activeHuman={id:d.human_queue_id||0,status:'pending'};
       startHumanPoll();
+    }else{
+      item.state.className='msgstate ok'; item.state.textContent='已回复';
+      bubble('bot',d.customer_reply||d.draft_reply||'已收到您的问题，正在核实。');
+      await loadChatFeedback();
     }
   }
 }
@@ -1421,11 +1474,12 @@ function renderQueuePanel(it){
   const closed=(it.status==='resolved'||it.status==='rerun_resolved');
   $('human-sel').textContent='工单 #'+it.id+' · '+stLabel;
   const canClaim=(it.status==='pending'||it.status==='returned');
+  const canReply=(it.status==='pending'||it.status==='claimed');
   const canResolve=(!closed);
   const canReturn=(it.status==='pending'||it.status==='claimed');
-  const hint=it.status==='resolved'?'该工单已结单，最终回复已回流为反馈与难例资产。'
+  const hint=it.status==='resolved'?'该工单已结单，最终回复已回流为反馈与难例资产，用户会话结束人工接管。'
     :it.status==='rerun_resolved'?'坐席退回后智能客服已重跑并给出可用回复，回复已回填到用户对话，无需人工再处理。'
-    :'操作成功后状态与回流结果会就地刷新。';
+    :'「回复客户（不结单）」送达回复后继续由坐席服务，AI 暂停插话；确认问题了结再用「结单并回流」。';
   const sla=it.sla_minutes?(it.sla_minutes<60?(it.sla_minutes+' 分钟'):(Math.floor(it.sla_minutes/60)+' 小时')):'按分级 SLA';
   const queueTxt=Number(it.queue_position||0)>0?('第 '+it.queue_position+' 位 / 共 '+it.pending_total+' 单')
     :(it.status==='pending'?'等待分配':'—');
@@ -1440,26 +1494,31 @@ function renderQueuePanel(it){
       '原因':HUMAN_CODE_LABELS[it.reason_code]||it.reason||it.reason_code,'分类':it.category,
       '响应时限':sla,'排队位置':queueTxt,
       '判定依据':plain(it.evidence||'—'),'决策快照':it.decision_id?('#'+it.decision_id):'—',
-      '客户描述':plain(it.content||it.query),'坐席':it.assignee||'未分配','状态':stLabel
+      '客户描述':plain(it.content||it.query),'坐席':it.assignee||'未分配','状态':stLabel,
+      '客户满意度':it.satisfaction?(it.satisfaction.rating+' 分'+(it.satisfaction.comment?(' · '+plain(it.satisfaction.comment)):'')):'未评价'
     })}</div>
     <div class="field"><label>AI 草稿（转人工时）</label><div class="draft">${esc(plain(it.ai_draft||'（无草稿）'))}</div></div>
     <div class="field"><label>客户消息记录（共 ${msgs.length} 条，含接管期间全部补充）</label>${msgHtml}</div>
-    ${it.status==='resolved'?`<div class="field"><label>已回填的最终回复</label><div class="draft">${esc(plain(it.resolution))}</div></div>`:''}
+    ${(it.replies||[]).length?`<div class="field"><label>已送达客户的人工回复（共 ${it.replies.length} 条）</label>${it.replies.map(r=>`<div class="draft" style="margin-bottom:6px">${r.final?'【结单】':''}${esc(plain(r.content))}</div>`).join('')}</div>`:''}
     ${it.status==='rerun_resolved'?`<div class="field"><label>智能客服重跑后的回复</label><div class="draft">${esc(plain(it.resolution))}</div></div>`:''}
     <div class="field"><label>坐席名</label><input id="q-assignee" value="${esc(it.assignee||'agent-01')}" oninput="savePanelDraft()" ${closed?'disabled':''}></div>
-    <div class="field"><label>处置结果</label><textarea id="q-resolution" style="min-height:66px" placeholder="人工最终回复内容…" oninput="savePanelDraft()" ${closed?'disabled':''}></textarea></div>
+    <div class="field"><label>回复内容（中间回复不结单 / 结单为最终回复）</label><textarea id="q-resolution" style="min-height:66px" placeholder="输入要发送给客户的回复…" oninput="savePanelDraft()" ${closed?'disabled':''}></textarea></div>
     ${canReturn?`<div class="field"><label>退回意见（智能客服重跑时参考）</label><input id="q-return-reason" type="text" oninput="savePanelDraft()" placeholder="例如：先按知识库口径答复，不要直接承诺赔付"></div>`:''}
     <div class="toolbar">
       <button class="iconbtn sm" onclick="queueAction('claim')" ${canClaim?'':'disabled'} title="${canClaim?'':'仅待接单或已退回的工单可以接单'}">接单</button>
+      <button class="iconbtn sm" onclick="queueAction('reply')" ${canReply?'':'disabled'} title="${canReply?'':'仅接管中的工单可以中间回复'}">回复客户（不结单）</button>
       <button class="iconbtn ok sm" onclick="queueAction('resolve')" ${canResolve?'':'disabled'} title="${canResolve?'':'工单已结束'}">结单并回流</button>
       <button class="iconbtn danger sm" onclick="queueAction('return')" ${canReturn?'':'disabled'} title="${canReturn?'':'仅待接单或处置中的工单可以退回重跑'}">退回重跑</button>
       ${it.decision_id?`<button class="iconbtn sm" onclick="showDecisionClosure(${Number(it.decision_id)})">决策闭环</button>`:''}
     </div>
     <div id="decision-closure" style="display:none"></div>
     <div class="hint" style="margin-top:8px">${hint}</div>`;
-  if(prev.assignee!=null) $('q-assignee').value=prev.assignee;
-  if(prev.resolution!=null) $('q-resolution').value=prev.resolution;
-  if(prev.returnReason!=null) $('q-return-reason').value=prev.returnReason;
+  // 退回意见输入框只在可退回状态渲染；已结单/智能客服已解决时不存在，
+  // 直接 .value 赋值会抛 "Cannot set properties of null (setting 'value')"。
+  const qa=$('q-assignee'), qr=$('q-resolution'), qrr=$('q-return-reason');
+  if(qa&&prev.assignee!=null) qa.value=prev.assignee;
+  if(qr&&prev.resolution!=null) qr.value=prev.resolution;
+  if(qrr&&prev.returnReason!=null) qrr.value=prev.returnReason;
 }
 async function queueAction(act){
   if(!selectedQueue) return;
@@ -1468,6 +1527,12 @@ async function queueAction(act){
   try{
     let msg='操作成功';
     if(act==='claim'){ await post('/human/queue/'+id+'/claim',{assignee}); msg='已接单：'+assignee; }
+    if(act==='reply'){
+      const resolution=($('q-resolution')?$('q-resolution').value.trim():'');
+      if(!resolution){ toast('请填写回复内容','err'); return; }
+      await post('/human/queue/'+id+'/reply',{resolution,actor:assignee});
+      msg='已送达客户，工单保持人工接管中';
+    }
     if(act==='resolve'){
       const resolution=($('q-resolution')?$('q-resolution').value.trim():''); if(!resolution){ toast('请填写处置结果','err'); return; }
       await post('/human/queue/'+id+'/resolve',{resolution,actor:assignee});
@@ -1494,11 +1559,16 @@ async function showDecisionClosure(id){
   try{
     const d=await api('/decisions/'+Number(id));
     const hq=(d.human_queue||[])[0]||{}, fb=(d.feedback||[])[0]||{}, hc=(d.hard_cases||[])[0]||{};
+    const cf=(d.chat_feedback||[]).map(x=>
+      x.kind==='satisfaction'?('满意度 '+x.rating+' 分'+(x.hard_case_id?' · 已联动难例 #'+x.hard_case_id:''))
+        :('消息'+(x.vote==='down'?'点踩':'点赞')+(x.hard_case_id?' · 已联动难例 #'+x.hard_case_id:''))
+    ).join('；');
     const rows={
       'AI 草稿':plain(d.draft_reply||'—'),
       '人工终稿':plain(hq.resolution||'—'),
       '反馈采纳':fb.id?((fb.adopted?'已采纳':'已弃用')+' · 改写幅度 '+fmt(Number(fb.edit_ratio||0)*100,0)+'%'):'未回流',
-      '难例池':hc.id?((hc.resolved?'已修复':'待修复')+' · '+plain(hc.reason||'')+(hc.last_check_result?(' · '+plain(hc.last_check_result)):'')):'未入池'
+      '难例池':hc.id?((hc.resolved?'已修复':'待修复')+' · '+plain(hc.reason||'')+(hc.last_check_result?(' · '+plain(hc.last_check_result)):'')):'未入池',
+      '用户评价与联动':cf||'暂无'
     };
     box.innerHTML=`<div class="field"><label>决策快照 #${Number(id)} · 闭环回看</label>${kvRows(rows)}</div>`;
     box.style.display='block';
@@ -1617,8 +1687,10 @@ async function loadFeedbackOverview(){
   try{
     const fb=await api('/feedback/stats'); evalFb=fb;
     const cats=Object.entries(fb.by_category||{}).map(([k,v])=>esc(plain(k))+' '+fmt(v,0)+' 条').join('，');
+    const cf=fb.chat_feedback||{};
     $('fb-overview').innerHTML='<div>共收到 <b>'+fmt(fb.total,0)+'</b> 条人工改写反馈，其中 <b>'+fmt(fb.adopted,0)+'</b> 条被采纳为后续优化素材，采纳率 <b>'+fmt((fb.adopt_rate||0)*100,1)+'%</b>。'
-      +(cats?'<div style="margin-top:6px;color:var(--muted)">按分类分布：'+cats+'</div>':'<div style="margin-top:6px;color:var(--muted)">暂无分类分布数据。</div>')+'</div>';
+      +(cats?'<div style="margin-top:6px;color:var(--muted)">按分类分布：'+cats+'</div>':'<div style="margin-top:6px;color:var(--muted)">暂无分类分布数据。</div>')
+      +'<div style="margin-top:6px;color:var(--muted)">用户侧反馈：有帮助 <b>'+fmt(cf.votes_up,0)+'</b> / 没帮助 <b>'+fmt(cf.votes_down,0)+'</b>（有帮助率 '+fmt((cf.helpful_rate||0)*100,1)+'%），满意度 <b>'+fmt(cf.satisfaction_avg,1)+'</b> 分（'+fmt(cf.satisfaction_count,0)+' 条评价），已联动难例 <b>'+fmt((cf.vote_linked_hard_cases||0)+(cf.satisfaction_low||0),0)+'</b> 条。</div></div>';
   }catch(e){
     evalFb={error:e.message};
     $('fb-overview').innerHTML=evalErrBox(e.message);

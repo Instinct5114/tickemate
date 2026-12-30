@@ -407,21 +407,42 @@ FEEDBACK_MIGRATIONS: tuple[tuple[str, str], ...] = (
 
 def migrate_columns(cur, dialect: str = "sqlite") -> None:
     """补齐新旧库之间新增的列（幂等）。PG 用 ADD COLUMN IF NOT EXISTS。"""
+    from .chat_feedback import CHAT_FEEDBACK_MIGRATIONS
     tables = (
         ("decisions", DECISION_MIGRATIONS),
         ("hard_cases", HARD_CASE_MIGRATIONS),
         ("feedback", FEEDBACK_MIGRATIONS),
+        ("chat_feedback", CHAT_FEEDBACK_MIGRATIONS),
     )
     if dialect == "postgres":
+        existing = {r[0] for r in cur.execute(
+            "SELECT table_name FROM information_schema.tables"
+            " WHERE table_schema = current_schema()"
+        ).fetchall()}
         for table, cols in tables:
+            if table not in existing:
+                continue
             for col, ddl in cols:
                 cur.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} {ddl}")
+        if "chat_feedback" in existing:
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_cf_decision"
+                " ON chat_feedback(decision_id, kind)"
+            )
         return
     for table, cols in tables:
-        present = {r[1] for r in cur.execute(f"PRAGMA table_info({table})").fetchall()}
+        info = cur.execute(f"PRAGMA table_info({table})").fetchall()
+        if not info:  # 表尚未建立时跳过，由 init_*_schema 建表后再迁移
+            continue
+        present = {r[1] for r in info}
         for col, ddl in cols:
             if col not in present:
                 cur.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+    if cur.execute("PRAGMA table_info(chat_feedback)").fetchall():
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_cf_decision"
+            " ON chat_feedback(decision_id, kind)"
+        )
 
 
 def init_db(reset: bool = False) -> None:
@@ -742,16 +763,20 @@ def save_feedback_with_context(
 
 def add_hard_case(query: str, source: str = "", category: str = "", reason: str = "",
                   ticket_id: str = "", decision_id: int = 0, thread_id: str = "",
-                  human_reply: str = "", ai_draft: str = "", prompt_version: str = "") -> int:
-    """往难例池加一条。去重：同 query + 同 reason 不重复入池。"""
-    with get_conn() as conn:
-        exists = conn.execute(
+                  human_reply: str = "", ai_draft: str = "", prompt_version: str = "",
+                  conn=None) -> int:
+    """往难例池加一条。去重：同 query + 同 reason 不重复入池。
+
+    conn 可选：在同一事务中写入时传入现有连接，避免嵌套连接导致写锁冲突。
+    """
+    def _insert(c):
+        exists = c.execute(
             "SELECT id FROM hard_cases WHERE query=? AND reason=? AND resolved=0",
             (query, reason),
         ).fetchone()
         if exists:
             return int(exists["id"])
-        cur = conn.execute(
+        cur = c.execute(
             "INSERT INTO hard_cases(query, source, category, reason, ticket_id, decision_id,"
             " thread_id, human_reply, ai_draft, prompt_version)"
             " VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -759,6 +784,11 @@ def add_hard_case(query: str, source: str = "", category: str = "", reason: str 
              thread_id or ticket_id, human_reply, ai_draft, prompt_version),
         )
         return int(cur.lastrowid or 0)
+
+    if conn is not None:
+        return _insert(conn)
+    with get_conn(immediate=True) as c:
+        return _insert(c)
 
 
 def list_hard_cases(include_resolved: bool = False, limit: int = 200) -> list[dict]:
@@ -771,22 +801,27 @@ def list_hard_cases(include_resolved: bool = False, limit: int = 200) -> list[di
 
 
 def resolve_hard_case(case_id: int, resolved: bool = True, by: str = "manual",
-                      note: str = "") -> bool:
+                      note: str = "", conn=None) -> bool:
     """关闭/重开难例。by 区分人工确认与自动复测通过，便于回答"这条到底修没修"。"""
-    with get_conn() as conn:
+    def _update(c):
         if resolved:
-            cur = conn.execute(
+            cur = c.execute(
                 "UPDATE hard_cases SET resolved=1, resolved_by=?, resolved_at=CURRENT_TIMESTAMP,"
                 " resolved_note=? WHERE id=?",
                 (by or "manual", note or "", case_id),
             )
         else:
-            cur = conn.execute(
+            cur = c.execute(
                 "UPDATE hard_cases SET resolved=0, resolved_by=NULL, resolved_at=NULL,"
                 " resolved_note=NULL WHERE id=?",
                 (case_id,),
             )
         return cur.rowcount > 0
+
+    if conn is not None:
+        return _update(conn)
+    with get_conn(immediate=True) as c:
+        return _update(c)
 
 
 def hard_case_stats() -> dict:

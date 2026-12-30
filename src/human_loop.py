@@ -358,13 +358,35 @@ def get_queue_item(queue_id: int) -> dict | None:
         if not row:
             return None
         events = conn.execute(
-            "SELECT action, actor, detail, created_at FROM human_events"
+            "SELECT id, action, actor, detail, created_at FROM human_events"
             " WHERE queue_id=? ORDER BY id", (queue_id,)
         ).fetchall()
         item = _sla_fields(dict(row))
         item["queue_position"], item["pending_total"] = _queue_position(conn, item)
     item["events"] = [dict(e) for e in events]
     item["supplements"] = _supplements_from_events(item["events"])
+    # 人工对客回复按事件号逐条下发，避免只靠 resolution 文本去重导致多轮回复丢消息
+    item["replies"] = [
+        {"event_id": int(e["id"]), "action": e["action"],
+         "actor": e.get("actor") or "", "content": str(e.get("detail") or ""),
+         "created_at": str(e.get("created_at") or ""),
+         "final": e["action"] == "resolve"}
+        for e in item["events"]
+        if e["action"] in ("reply", "resolve") and e.get("detail")
+    ]
+    sat = next((e for e in item["events"] if e["action"] == "satisfaction"), None)
+    item["satisfaction"] = None
+    if sat:
+        import re as _re
+
+        m = _re.search(r"客户满意度\s*([1-5])\s*分", str(sat.get("detail") or ""))
+        if m:
+            item["satisfaction"] = {
+                "rating": int(m.group(1)),
+                "comment": str(sat.get("detail") or "").split("：", 1)[1]
+                if "：" in str(sat.get("detail") or "") else "",
+                "created_at": sat.get("created_at") or "",
+            }
     return item
 
 
@@ -440,6 +462,35 @@ def add_note(queue_id: int, note: str, actor: str = "") -> dict:
     return get_queue_item(queue_id)  # type: ignore[return-value]
 
 
+def reply(queue_id: int, resolution: str, actor: str = "") -> dict:
+    """人工中间回复（不结单）：坐席继续服务，AI 暂停抢答，工单保持接管中。
+
+    真实人工对话往往要来回好几轮才结案；此前只有 resolve 能把话送回用户，
+    于是每次人工说话都被当成"结单"，用户再发一句又掉回 AI 链路重复转人工。
+    reply 只下发回复并写回多轮记忆，不触发反馈回流、难例沉淀或满意度评价。
+    """
+    clean = mask_pii(str(resolution or "").strip())
+    if not clean:
+        raise ValueError("回复内容不能为空")
+    with get_conn(immediate=True) as conn:
+        row = _require_status(conn, queue_id, ("pending", "claimed"))
+        who = (actor or row.get("assignee") or "agent-01").strip()
+        if row["status"] == "pending":
+            conn.execute(
+                "UPDATE human_queue SET status='claimed', assignee=?,"
+                " claimed_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                (who, queue_id),
+            )
+            _log_event(conn, queue_id, "claim", who, "坐席接单")
+        conn.execute(
+            "UPDATE human_queue SET resolution=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            (clean, queue_id),
+        )
+        _log_event(conn, queue_id, "reply", who, clean)
+    append_human_reply_to_memory(row["ticket_id"], clean)
+    return get_queue_item(queue_id)  # type: ignore[return-value]
+
+
 def resolve(queue_id: int, resolution: str, actor: str = "",
             adopted: bool = True, to_hard_case: bool = True) -> dict:
     """坐席结单，并**自动回流**到第①项反馈闭环 + 难例池。
@@ -458,7 +509,8 @@ def resolve(queue_id: int, resolution: str, actor: str = "",
             " resolved_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE id=?",
             (clean, int(adopted), queue_id),
         )
-        _log_event(conn, queue_id, "resolve", actor, "结单并回流反馈")
+        # 事件正文写最终回复，便于前端按事件号逐条下发、避免重复渲染
+        _log_event(conn, queue_id, "resolve", actor, clean)
         decision_id = row.get("decision_id") or 0
 
     feedback_id, hard_case_id = 0, 0

@@ -231,6 +231,9 @@ class MessageVoteIn(BaseModel):
     msg_key: str
     vote: str = Field("", description="up / down / 空字符串（取消）")
     ticket_id: str = ""
+    decision_id: int = 0
+    speaker: str = Field("ai", description="ai / human，用于点踩归因")
+    reply_text: str = Field("", description="被评价回复的脱敏摘录")
 
 
 class SatisfactionIn(BaseModel):
