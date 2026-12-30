@@ -465,7 +465,7 @@ label.chk input{width:auto;margin:0}
         <div class="pagehead"><div><h1>用户对话</h1><p>登录态多轮对话，验证身份识别、关联订单带入与人工兜底 <span class="mono" id="build-tag" style="font-size:11px;color:var(--muted);margin-left:8px"></span></p></div></div>
         <div class="portal-wrap"><div class="card chat">
           <div class="chat-head"><div class="ava"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></div>
-            <div><div class="t">智能客服小 T</div><div class="s">7×24 在线 · 自动识别登录身份 · 疑难问题转人工</div></div></div>
+            <div><div class="t">智能客服小 T</div><div class="s">7×24 在线 · 自动识别登录身份 · 疑难问题转人工 <span class="mono" id="chat-build" style="opacity:.88"></span></div></div></div>
           <div class="chat-login">
             <span>登录客户</span>
             <select id="login-user"><option value="C002">C002 · 金牌会员</option><option value="C001">C001 · 普通会员</option><option value="C003">C003 · 银牌会员</option></select>
@@ -1040,6 +1040,8 @@ async function pollHumanReply(){
     const r=await api('/human/queue/ticket/'+encodeURIComponent(currentThread));
     const it=r&&r.item;
     if(!it) return;
+    // 只接收本轮会话创建的工单，避免命中同 thread 的历史已结工单、弹出无关人工回复
+    if(activeHuman&&activeHuman.id&&it.id!==activeHuman.id) return;
     activeHuman=it;
     // 接管期"补充已同步给坐席"是比等待接单更具体的即时反馈，不被轮询抹掉
     const keepTakeover=(it.status==='pending'&&lastNoticeStatus==='takeover');
@@ -1076,6 +1078,7 @@ async function pollHumanReply(){
 }
 function startHumanPoll(){
   stopHumanPoll();
+  if(!activeHuman||!activeHuman.id) return;
   pollHumanReply();
   humanPollTimer=setInterval(pollHumanReply, 3000);
 }
@@ -1093,7 +1096,8 @@ async function onUserChange(){
 function resetConversation(){
   stopHumanPoll();
   activeHuman=null; humanNoticeEl=null; lastShownReply=''; lastNoticeStatus='';
-  outbox=[]; convHistory=[]; currentThread='U-'+$('login-user').value+'-'+String(Date.now()).slice(-6);
+  outbox=[]; convHistory=[];
+  currentThread='U-'+$('login-user').value+'-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,6);
   $('chat-identity').style.display='none'; $('chat-identity').textContent='';
   $('chat-body').innerHTML='<div class="bubble bot">您好，我是智能客服小 T，请问有什么可以帮您？</div>';
 }
@@ -1820,7 +1824,8 @@ async function boot(){
   }catch(e){ forceLogin(false); }
 }
 fetch('/build',{credentials:'same-origin'}).then(r=>r.json()).then(d=>{
-  const el=$('build-tag'); if(el) el.textContent='构建 '+String(d.build||'');
+  const txt='构建 '+String(d.build||'');
+  ['build-tag','chat-build'].forEach(id=>{ const el=$(id); if(el) el.textContent=txt; });
 }).catch(()=>{});
 boot();
 </script>
