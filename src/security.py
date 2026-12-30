@@ -160,26 +160,28 @@ class RedisSlidingLimiter:
             pass
 
 
-def build_limiter() -> SlidingWindowLimiter | RedisSlidingLimiter:
+def build_limiter(qpm: int | None = None,
+                  per_day: int | None = None) -> SlidingWindowLimiter | RedisSlidingLimiter:
     """按配置选择限流后端；auto 下 Redis 可用即跨实例共享，显式 redis 绝不退回内存。"""
+    q = settings.rate_limit_qpm if qpm is None else qpm
+    d = settings.rate_limit_day if per_day is None else per_day
     req = (settings.rate_limit_backend or "auto").lower()
     if req == "redis":
         if not settings.redis_url:
             raise RuntimeError(
                 "RATE_LIMIT_BACKEND=redis 明确要求真实 Redis，拒绝退回内存限流；REDIS_URL 未配置"
             )
-        return RedisSlidingLimiter(settings.redis_url, settings.rate_limit_qpm,
-                                   settings.rate_limit_day, settings.redis_timeout,
+        return RedisSlidingLimiter(settings.redis_url, q, d, settings.redis_timeout,
                                    strict=True)
     if settings.redis_url and req == "auto":
-        lim = RedisSlidingLimiter(settings.redis_url, settings.rate_limit_qpm,
-                                  settings.rate_limit_day, settings.redis_timeout)
+        lim = RedisSlidingLimiter(settings.redis_url, q, d, settings.redis_timeout)
         if lim.redis_available:
             return lim
-    return SlidingWindowLimiter(settings.rate_limit_qpm, settings.rate_limit_day)
+    return SlidingWindowLimiter(q, d)
 
 
 _limiter = build_limiter()
+_read_limiter = build_limiter(settings.rate_limit_read_qpm, settings.rate_limit_read_day)
 
 
 def limiter_info() -> dict:
@@ -190,11 +192,15 @@ def limiter_info() -> dict:
         "qpm": settings.rate_limit_qpm,
         "per_day": settings.rate_limit_day,
         "degraded_reason": getattr(_limiter, "degraded_reason", ""),
+        "read_backend": getattr(_read_limiter, "backend", "memory"),
+        "read_qpm": settings.rate_limit_read_qpm,
+        "read_per_day": settings.rate_limit_read_day,
     }
 
 
 def reset_limiter() -> None:
     _limiter.reset()
+    _read_limiter.reset()
 
 
 def allowed_keys() -> set[str]:
@@ -351,8 +357,16 @@ def guard(
                 request.state.session = session
 
     if settings.rate_limit_enabled and not is_public:
-        cid = f"session:{session['sid']}" if session else _client_id(request, ak)
-        ok, window = _limiter.check(cid)
+        method = str(getattr(request, "method", "POST")).upper()
+        is_read = method in ("GET", "HEAD", "OPTIONS")
+        lim = _read_limiter if is_read else _limiter
+        base_id = f"session:{session['sid']}" if session else _client_id(request, ak)
+        cid = base_id + (":read" if is_read else ":write")
+        ok, window = lim.check(cid)
         if not ok:
-            log("warning", "触发限流", actor=actor, path=path, window=window)
-            raise HTTPException(status_code=429, detail=f"请求过于频繁，请稍后再试（{window}额度已用尽）")
+            log("warning", "触发限流", actor=actor, path=path, window=window, kind=method)
+            kind = "查询" if is_read else "操作"
+            raise HTTPException(
+                status_code=429,
+                detail=f"{kind}过于频繁，请稍后再试（{window}额度已用尽）"
+            )

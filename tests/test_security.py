@@ -60,6 +60,37 @@ def test_guard_allows_valid_key_when_auth_on(monkeypatch):
     guard(FakeRequest(), x_api_key="demo-key")  # 不抛异常即通过
 
 
+def test_guard_isolates_read_and_write_quotas(monkeypatch):
+    """看板/轮询 GET 与写操作分开计数，避免高频查询挤占赞踩与工单操作额度。"""
+    monkeypatch.setattr(security.settings, "auth_enabled", False)
+    monkeypatch.setattr(security.settings, "rate_limit_enabled", True)
+    monkeypatch.setattr(security, "_limiter", SlidingWindowLimiter(qpm=2, per_day=10))
+    monkeypatch.setattr(security, "_read_limiter", SlidingWindowLimiter(qpm=6, per_day=20))
+    security.reset_limiter()
+
+    class FakeRequest:
+        class Client:
+            host = "10.0.0.2"
+        client = Client()
+        headers = {}
+
+        def __init__(self, method="GET"):
+            self.method = method
+
+    # 写额度打满后，只读查询仍可继续（如点「没帮助」失败后仍可刷新看板）
+    for _ in range(2):
+        guard(FakeRequest("POST"), x_api_key=None)
+    with pytest.raises(HTTPException) as e:
+        guard(FakeRequest("POST"), x_api_key=None)
+    assert e.value.status_code == 429 and "操作过于频繁" in e.value.detail
+    for _ in range(6):
+        guard(FakeRequest("GET"), x_api_key=None)
+    with pytest.raises(HTTPException) as e:
+        guard(FakeRequest("GET"), x_api_key=None)
+    assert e.value.status_code == 429 and "查询过于频繁" in e.value.detail
+    security.reset_limiter()
+
+
 def test_guard_limits_when_rate_on(monkeypatch):
     monkeypatch.setattr(security.settings, "auth_enabled", False)
     monkeypatch.setattr(security.settings, "rate_limit_enabled", True)

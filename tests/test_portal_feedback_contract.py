@@ -43,6 +43,29 @@ def test_portal_feedback_and_takeover_contract():
     assert "已联动难例" in page
 
 
+def test_feedback_buttons_are_optimistic_and_rate_limit_resilient():
+    page = PAGE.read_text(encoding="utf-8")
+    assert "if(wrap&&wrap.dataset.busy==='1') return;" in page
+    assert "chatVotes[key]=next;" in page
+    assert "syncVoteButtons(key, wrap);" in page
+    assert "非业务额度限制" in page
+    assert "r.status===429 && attempt===0" in page
+    assert "if(btns.some(b=>b.dataset.busy==='1')) return;" in page
+    assert "active.textContent='处理中…'" in page
+
+
+def test_queue_inputs_and_polling_are_explained_and_throttled():
+    page = PAGE.read_text(encoding="utf-8")
+    assert "用于回复署名与审计" in page
+    assert "用于多轮沟通" in page
+    assert "仅点「退回重跑」时生效" in page
+    assert "填写顺序：先确认「坐席名」" in page
+    assert "setInterval(pollHumanReply, 5000)" in page
+    assert "setInterval(refreshSelectedQueue, 5000)" in page
+    assert "},8000);" in page
+    assert "Date.now()-evalAutoRecheckAt>60000" in page
+
+
 def test_demo_html_script_syntax():
     if not shutil.which("node"):
         return

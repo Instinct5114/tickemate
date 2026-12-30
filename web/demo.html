@@ -786,22 +786,32 @@ function errText(data, fallback){
   return fallback || '请求失败';
 }
 async function api(path, opts={}){
-  const r = await fetch(path, Object.assign({credentials:'same-origin', headers:reqHeaders()}, opts));
-  const text = await r.text();
-  let data = text;
-  try { data = text ? JSON.parse(text) : {}; } catch(e) {}
-  if(!r.ok){
-    const expired = r.status===401 && path!=='/session/login';
-    if(expired) forceLogin();  // 任意请求 401 都回登录页，不只整页刷新
-    const detail = (data && typeof data==='object') ? (data.detail ?? data) : data;
-    const prefix = expired ? '401 会话失效，请重新登录：' : '';
-    const raw = errText(detail, r.statusText);
-    const msg = (r.status===500 && /internal server error/i.test(raw))
-      ? '服务端处理失败，请查看服务日志定位具体原因（若为旧数据库，重启服务会自动补齐缺失列）'
-      : raw;
-    throw new Error(prefix + msg);
+  const method=(opts.method||'GET').toUpperCase();
+  for(let attempt=0; attempt<2; attempt++){
+    const r = await fetch(path, Object.assign({credentials:'same-origin', headers:reqHeaders()}, opts));
+    const text = await r.text();
+    let data = text;
+    try { data = text ? JSON.parse(text) : {}; } catch(e) {}
+    // 只读查询偶发 429 时自动退避重试一次；写操作不自动重放，避免重复副作用
+    if(r.status===429 && attempt===0 && (method==='GET'||method==='HEAD')){
+      await new Promise(res=>setTimeout(res, 700));
+      continue;
+    }
+    if(!r.ok){
+      const expired = r.status===401 && path!=='/session/login';
+      if(expired) forceLogin();  // 任意请求 401 都回登录页，不只整页刷新
+      const detail = (data && typeof data==='object') ? (data.detail ?? data) : data;
+      const prefix = expired ? '401 会话失效，请重新登录：' : '';
+      const raw = errText(detail, r.statusText);
+      const msg = r.status===429
+        ? '请求过于频繁，稍等几秒即可恢复（限流保护，非业务额度限制）：'+raw
+        : (r.status===500 && /internal server error/i.test(raw))
+          ? '服务端处理失败，请查看服务日志定位具体原因（若为旧数据库，重启服务会自动补齐缺失列）'
+          : raw;
+      throw new Error(prefix + msg);
+    }
+    return data;
   }
-  return data;
 }
 function post(path, body={}){ return api(path, {method:'POST', body:JSON.stringify(body)}); }
 function patch(path, body={}){ return api(path, {method:'PATCH', body:JSON.stringify(body)}); }
@@ -1036,20 +1046,44 @@ function syncVoteButtons(key, wrap){
   });
 }
 async function voteMsg(key, val, wrap){
-  const next=(chatVotes[key]===val)?'':val;
+  if(wrap&&wrap.dataset.busy==='1') return;  // 防连点，避免同一条消息被重复投票
+  const prev=chatVotes[key]||'';
+  const next=(prev===val)?'':val;
   const meta=chatBubbleMeta[key]||{};
+  const btns=wrap?Array.from(wrap.querySelectorAll('button[data-vote]')):[];
+  const oldNote=wrap?wrap.querySelector('.vote-note'):null;
+  const oldNoteText=oldNote?oldNote.textContent:'';
+  if(wrap) wrap.dataset.busy='1';
+  btns.forEach(b=>b.disabled=true);
+  // 乐观更新：点击即时生效，不再等网络往返才看到反馈
+  chatVotes[key]=next;
+  syncVoteButtons(key, wrap);
+  let note=oldNote;
+  if(next==='down'){
+    if(!note&&wrap){ note=document.createElement('span'); note.className='vote-note'; wrap.appendChild(note); }
+    if(note) note.textContent='已记录，进入质量复盘';
+  }else if(note){ note.remove(); }
   try{
     await post('/chat/messages/vote',{thread_id:currentThread,ticket_id:currentThread,
       msg_key:key,vote:next,decision_id:meta.decisionId||0,
       speaker:meta.speaker||'ai',reply_text:meta.text||''});
-    chatVotes[key]=next;
+  }catch(e){
+    chatVotes[key]=prev;
     syncVoteButtons(key, wrap);
-    let note=wrap&&wrap.querySelector('.vote-note');
-    if(next==='down'){
-      if(!note){ note=document.createElement('span'); note.className='vote-note'; wrap.appendChild(note); }
-      note.textContent='已记录，进入质量复盘';
-    }else if(note){ note.remove(); }
-  }catch(e){ toast('反馈提交失败，请稍后重试','err'); }
+    if(wrap){
+      const cur=wrap.querySelector('.vote-note');
+      if(!oldNote){ if(cur) cur.remove(); }
+      else{
+        let target=cur;
+        if(!target){ target=document.createElement('span'); target.className='vote-note'; wrap.appendChild(target); }
+        target.textContent=oldNoteText;
+      }
+    }
+    toast(e.message||'反馈提交失败，请稍后重试','err');
+  }finally{
+    if(wrap) delete wrap.dataset.busy;
+    btns.forEach(b=>b.disabled=false);
+  }
 }
 async function loadChatFeedback(){
   try{
@@ -1211,7 +1245,7 @@ function startHumanPoll(){
   stopHumanPoll();
   if(!activeHuman||!activeHuman.id) return;
   pollHumanReply();
-  humanPollTimer=setInterval(pollHumanReply, 3000);
+  humanPollTimer=setInterval(pollHumanReply, 5000);
 }
 async function onUserChange(){
   const cid=$('login-user').value;
@@ -1421,7 +1455,7 @@ function stopPanelPoll(){
   if(panelPollTimer){ clearInterval(panelPollTimer); panelPollTimer=null; }
 }
 async function refreshSelectedQueue(){
-  if(!selectedQueue) return;
+  if(!selectedQueue||document.hidden) return;
   const id=selectedQueue.id;
   try{
     const fresh=await api('/human/queue/'+id);
@@ -1441,7 +1475,7 @@ async function refreshSelectedQueue(){
 }
 function startPanelPoll(){
   stopPanelPoll();
-  panelPollTimer=setInterval(refreshSelectedQueue, 2500);
+  panelPollTimer=setInterval(refreshSelectedQueue, 5000);
 }
 function openQueueDrawer(){
   $('queue-drawer').classList.add('show');
@@ -1501,18 +1535,18 @@ function renderQueuePanel(it){
     <div class="field"><label>客户消息记录（共 ${msgs.length} 条，含接管期间全部补充）</label>${msgHtml}</div>
     ${(it.replies||[]).length?`<div class="field"><label>已送达客户的人工回复（共 ${it.replies.length} 条）</label>${it.replies.map(r=>`<div class="draft" style="margin-bottom:6px">${r.final?'【结单】':''}${esc(plain(r.content))}</div>`).join('')}</div>`:''}
     ${it.status==='rerun_resolved'?`<div class="field"><label>智能客服重跑后的回复</label><div class="draft">${esc(plain(it.resolution))}</div></div>`:''}
-    <div class="field"><label>坐席名</label><input id="q-assignee" value="${esc(it.assignee||'agent-01')}" oninput="savePanelDraft()" ${closed?'disabled':''}></div>
-    <div class="field"><label>回复内容（中间回复不结单 / 结单为最终回复）</label><textarea id="q-resolution" style="min-height:66px" placeholder="输入要发送给客户的回复…" oninput="savePanelDraft()" ${closed?'disabled':''}></textarea></div>
-    ${canReturn?`<div class="field"><label>退回意见（智能客服重跑时参考）</label><input id="q-return-reason" type="text" oninput="savePanelDraft()" placeholder="例如：先按知识库口径答复，不要直接承诺赔付"></div>`:''}
+    <div class="field"><label>坐席名</label><input id="q-assignee" value="${esc(it.assignee||'agent-01')}" oninput="savePanelDraft()" ${closed?'disabled':''} title="用于回复署名与审计，客户侧显示为「人工客服·坐席名」；接单前可修改" placeholder="如 agent-01"></div>
+    <div class="field"><label>回复内容（中间回复不结单 / 结单为最终回复）</label><textarea id="q-resolution" style="min-height:66px" placeholder="输入要发送给客户的回复。点「回复客户（不结单）」用于多轮沟通；确认解决后再点「结单并回流」作为最终答复（手机号等敏感信息会自动脱敏）…" oninput="savePanelDraft()" ${closed?'disabled':''} title="填写给客户的话术：中间回复保持人工接管；结单回复会结束接管并回流反馈与难例"></textarea></div>
+    ${canReturn?`<div class="field"><label>退回意见（智能客服重跑时参考）</label><input id="q-return-reason" type="text" oninput="savePanelDraft()" placeholder="告诉智能客服重跑时要遵循的口径，例如：先按知识库口径答复，不要直接承诺赔付" title="仅点「退回重跑」时生效，作为 AI 重跑的补充约束，不发给客户"></div>`:''}
     <div class="toolbar">
-      <button class="iconbtn sm" onclick="queueAction('claim')" ${canClaim?'':'disabled'} title="${canClaim?'':'仅待接单或已退回的工单可以接单'}">接单</button>
-      <button class="iconbtn sm" onclick="queueAction('reply')" ${canReply?'':'disabled'} title="${canReply?'':'仅接管中的工单可以中间回复'}">回复客户（不结单）</button>
-      <button class="iconbtn ok sm" onclick="queueAction('resolve')" ${canResolve?'':'disabled'} title="${canResolve?'':'工单已结束'}">结单并回流</button>
-      <button class="iconbtn danger sm" onclick="queueAction('return')" ${canReturn?'':'disabled'} title="${canReturn?'':'仅待接单或处置中的工单可以退回重跑'}">退回重跑</button>
-      ${it.decision_id?`<button class="iconbtn sm" onclick="showDecisionClosure(${Number(it.decision_id)})">决策闭环</button>`:''}
+      <button class="iconbtn sm" onclick="queueAction('claim')" ${canClaim?'':'disabled'} title="${canClaim?'待接单或退回后点击：锁定坐席并开始处理，客户侧提示坐席已接手':'仅待接单或已退回的工单可以接单'}">接单</button>
+      <button class="iconbtn sm" onclick="queueAction('reply')" ${canReply?'':'disabled'} title="${canReply?'已接单后点击：把「回复内容」发给客户，工单保持人工接管、AI 暂停插话，不弹满意度':'仅接管中的工单可以中间回复'}">回复客户（不结单）</button>
+      <button class="iconbtn ok sm" onclick="queueAction('resolve')" ${canResolve?'':'disabled'} title="${canResolve?'确认问题了结后点击：发送最终回复、结束人工接管、回流反馈与难例，客户侧弹出满意度评价':'工单已结束'}">结单并回流</button>
+      <button class="iconbtn danger sm" onclick="queueAction('return')" ${canReturn?'':'disabled'} title="${canReturn?'待接单或处置中点击：带「退回意见」让智能客服按口径重跑，能解决则自动回填，否则回到待接单':'仅待接单或处置中的工单可以退回重跑'}">退回重跑</button>
+      ${it.decision_id?`<button class="iconbtn sm" onclick="showDecisionClosure(${Number(it.decision_id)})" title="展开该次决策的 AI 草稿、人工终稿、反馈采纳、难例与用户评价">决策闭环</button>`:''}
     </div>
     <div id="decision-closure" style="display:none"></div>
-    <div class="hint" style="margin-top:8px">${hint}</div>`;
+    <div class="hint" style="margin-top:8px">${hint} 填写顺序：先确认「坐席名」→ 沟通时填「回复内容」并点「回复客户（不结单）」→ 结案时再点「结单并回流」；需要 AI 按口径重答才填「退回意见」并点「退回重跑」。</div>`;
   // 退回意见输入框只在可退回状态渲染；已结单/智能客服已解决时不存在，
   // 直接 .value 赋值会抛 "Cannot set properties of null (setting 'value')"。
   const qa=$('q-assignee'), qr=$('q-resolution'), qrr=$('q-return-reason');
@@ -1523,6 +1557,12 @@ function renderQueuePanel(it){
 async function queueAction(act){
   if(!selectedQueue) return;
   const id=selectedQueue.id;
+  const bar=document.querySelector('#human-panel .toolbar');
+  const btns=bar?Array.from(bar.querySelectorAll('button')):[];
+  if(btns.some(b=>b.dataset.busy==='1')) return;  // 防连点与重复提交
+  const active=btns.find(b=>b.getAttribute('onclick')==="queueAction('"+act+"')");
+  btns.forEach(b=>{ b.dataset.wasDisabled=b.disabled?'1':''; b.dataset.busy='1'; b.disabled=true; });
+  if(active){ active.dataset.origText=active.textContent; active.textContent='处理中…'; }
   const assignee=($('q-assignee')&&$('q-assignee').value.trim())||'agent-01';
   try{
     let msg='操作成功';
@@ -1552,6 +1592,15 @@ async function queueAction(act){
     renderQueuePanel(selectedQueue);
     await loadHuman();
   }catch(e){ toast(e.message,'err'); }
+  finally{
+    btns.forEach(b=>{
+      if(!document.body.contains(b)) return;
+      delete b.dataset.busy;
+      b.disabled=b.dataset.wasDisabled==='1';
+      delete b.dataset.wasDisabled;
+      if(b.dataset.origText!=null){ b.textContent=b.dataset.origText; delete b.dataset.origText; }
+    });
+  }
 }
 async function showDecisionClosure(id){
   const box=$('decision-closure'); if(!box) return;
@@ -1661,7 +1710,7 @@ $('kb-filter').onchange=()=>renderKbRows(kbRows);
 $('kb-reindex').onclick=async()=>{ try{ await post('/kb/reindex'); toast('索引已重建','ok'); await loadKb(); }catch(e){ toast(e.message,'err'); } };
 
 /* ---------------- 评测与难例 ---------------- */
-let evalAutoChecking=false, evalFb=null, evalStats=null;
+let evalAutoChecking=false, evalAutoRecheckAt=0, evalFb=null, evalStats=null;
 function evalErrBox(msg){ return '<div class="note" style="color:var(--danger)">加载失败：'+esc(plain(msg))+'</div>'; }
 function renderEvalKpis(){
   const fb=evalFb||{}, hs=evalStats||{};
@@ -1711,8 +1760,8 @@ async function loadVersionCompare(){
 async function loadEval(auto=true){
   const withResolved=$('hard-show-resolved')&&$('hard-show-resolved').checked;
   await Promise.all([loadHardCases(withResolved),loadFeedbackOverview(),loadVersionCompare()]);
-  if(auto&&!evalAutoChecking){
-    evalAutoChecking=true;
+  if(auto&&!evalAutoChecking&&!document.hidden&&Date.now()-evalAutoRecheckAt>60000){
+    evalAutoChecking=true; evalAutoRecheckAt=Date.now();
     try{
       const rc=await post('/hard-cases/recheck?limit=10',{});
       if(rc&&rc.checked>0){
@@ -2021,7 +2070,7 @@ function startHumanListPoll(){
   humanListTimer=setInterval(()=>{
     if(document.hidden||currentView!=='human'||selectedQueue) return;
     loadHuman();
-  },5000);
+  },8000);
 }
 async function enterConsole(me){
   $('login-overlay').classList.add('hide');

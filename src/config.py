@@ -114,8 +114,11 @@ class Settings:
     )
     # 限流默认开启：即使鉴权关闭，也能防匿名刷接口烧掉 LLM 额度。
     rate_limit_enabled: bool = _b("RATE_LIMIT_ENABLED", True)
-    rate_limit_qpm: int = int(os.getenv("RATE_LIMIT_QPM", "30"))    # 每客户端每分钟请求数
-    rate_limit_day: int = int(os.getenv("RATE_LIMIT_DAY", "1000"))  # 每客户端每日请求数
+    rate_limit_qpm: int = int(os.getenv("RATE_LIMIT_QPM", "60"))    # 写操作每客户端每分钟请求数
+    rate_limit_day: int = int(os.getenv("RATE_LIMIT_DAY", "3000"))  # 写操作每客户端每日请求数
+    # 只读轮询/看板查询独立配额，避免高频刷新挤占工单处理与 LLM 写额度
+    rate_limit_read_qpm: int = int(os.getenv("RATE_LIMIT_READ_QPM", "180"))
+    rate_limit_read_day: int = int(os.getenv("RATE_LIMIT_READ_DAY", "20000"))
     # auto：配了 REDIS_URL 且 Redis 可用则跨实例共享计数，否则退化为进程内内存
     rate_limit_backend: str = os.getenv("RATE_LIMIT_BACKEND", "auto")
     # 数据留存与 PII 策略（第⑦项）：业务数据默认 90 天，审计留 365 天
