@@ -16,6 +16,7 @@ from typing import Optional
 
 from .config import settings
 from .db import get_conn, get_decision, save_feedback_with_context
+from .pii import mask_pii
 
 # 原因码 → (中文说明, SLA 分钟)。风险/身份类优先响应，政策咨询可放宽。
 REASON_POLICY: dict[str, tuple[str, int]] = {
@@ -447,14 +448,15 @@ def resolve(queue_id: int, resolution: str, actor: str = "",
     算 edit_ratio、关联决策快照，命中规则即沉淀难例，供回归脚本消费。
     不需要客服再手工调一次 /feedback。
     """
-    if not resolution.strip():
+    clean = mask_pii(resolution.strip())
+    if not clean:
         raise ValueError("结单必须填写最终回复 resolution")
     with get_conn() as conn:
         row = _require_status(conn, queue_id, ("pending", "claimed", "returned"))
         conn.execute(
             "UPDATE human_queue SET status='resolved', resolution=?, adopted=?,"
             " resolved_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP WHERE id=?",
-            (resolution.strip(), int(adopted), queue_id),
+            (clean, int(adopted), queue_id),
         )
         _log_event(conn, queue_id, "resolve", actor, "结单并回流反馈")
         decision_id = row.get("decision_id") or 0
@@ -466,7 +468,7 @@ def resolve(queue_id: int, resolution: str, actor: str = "",
             res = save_feedback_with_context(
                 ticket_id=row["ticket_id"],
                 ai_draft=row.get("ai_draft") or "",
-                human_reply=resolution.strip(),
+                human_reply=clean,
                 category=row.get("category") or "",
                 adopted=adopted,
                 decision_id=decision_id,
@@ -485,7 +487,7 @@ def resolve(queue_id: int, resolution: str, actor: str = "",
                     (feedback_id, hard_case_id, queue_id),
                 )
     # 人工终稿进入服务端会话记忆：用户下一轮追问时 AI 能接住人工的结论
-    append_human_reply_to_memory(row["ticket_id"], resolution.strip())
+    append_human_reply_to_memory(row["ticket_id"], clean)
     return get_queue_item(queue_id)  # type: ignore[return-value]
 
 

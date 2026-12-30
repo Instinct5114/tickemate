@@ -28,9 +28,9 @@ from .cost_router import route_info
 from . import experiment as exp_mod
 from . import prompt_registry as prompt_mod
 from .db import (add_hard_case, cost_stats, feedback_stats, feedback_stats_by_version,
-                 get_cost_events, get_decision, hard_case_stats, init_db, list_hard_cases,
-                 mark_adopted, orders_by_customer, query_order, resolve_hard_case,
-                 save_feedback, save_feedback_with_context, ticket_stats)
+                 get_conn, get_cost_events, get_decision, hard_case_stats, init_db,
+                 list_hard_cases, mark_adopted, orders_by_customer, query_order,
+                 resolve_hard_case, save_feedback, save_feedback_with_context, ticket_stats)
 from .graph import run_ticket
 from .human_loop import (REASON_POLICY, add_note, claim, get_queue_item,
                          latest_by_ticket, list_queue, queue_stats, resolve, return_to_ai)
@@ -589,11 +589,26 @@ def feedback_by_version() -> dict:
 
 @app.get("/decisions/{decision_id}")
 def decision_detail(decision_id: int) -> dict:
-    """回看某条决策快照：当时查询/分类/置信度/检索命中/模型版本。"""
+    """回看某条决策快照，并串起「AI 草稿 → 人工终稿 → 反馈/难例池」完整闭环。"""
     d = get_decision(decision_id)
     if not d:
         raise HTTPException(status_code=404, detail="决策快照不存在")
     d["cost_events"] = get_cost_events(decision_id)
+    with get_conn() as conn:
+        d["human_queue"] = [dict(r) for r in conn.execute(
+            "SELECT id, status, assignee, reason_code, reason, evidence, ai_draft,"
+            " resolution, feedback_id, hard_case_id, sla_minutes, created_at, resolved_at"
+            " FROM human_queue WHERE decision_id=? ORDER BY id DESC", (decision_id,)
+        ).fetchall()]
+        d["feedback"] = [dict(r) for r in conn.execute(
+            "SELECT id, ai_draft, human_reply, adopted, edit_ratio, created_at"
+            " FROM feedback WHERE decision_id=? ORDER BY id DESC", (decision_id,)
+        ).fetchall()]
+        d["hard_cases"] = [dict(r) for r in conn.execute(
+            "SELECT id, decision_id, reason, resolved, resolved_by, resolved_at,"
+            " resolved_note, last_check_result, created_at FROM hard_cases"
+            " WHERE decision_id=? ORDER BY id DESC", (decision_id,)
+        ).fetchall()]
     return d
 
 

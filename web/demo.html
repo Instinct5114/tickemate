@@ -1426,6 +1426,9 @@ function renderQueuePanel(it){
   const hint=it.status==='resolved'?'该工单已结单，最终回复已回流为反馈与难例资产。'
     :it.status==='rerun_resolved'?'坐席退回后智能客服已重跑并给出可用回复，回复已回填到用户对话，无需人工再处理。'
     :'操作成功后状态与回流结果会就地刷新。';
+  const sla=it.sla_minutes?(it.sla_minutes<60?(it.sla_minutes+' 分钟'):(Math.floor(it.sla_minutes/60)+' 小时')):'按分级 SLA';
+  const queueTxt=Number(it.queue_position||0)>0?('第 '+it.queue_position+' 位 / 共 '+it.pending_total+' 单')
+    :(it.status==='pending'?'等待分配':'—');
   const sups=Array.isArray(it.supplements)?it.supplements:[];
   const msgs=[{label:'客户首次诉求',content:plain(it.query||it.content||'—'),created_at:it.created_at||''}]
     .concat(sups.map(s=>({label:'客户补充 #'+s.seq,content:plain(s.content),created_at:s.created_at||''})));
@@ -1434,9 +1437,12 @@ function renderQueuePanel(it){
   ).join('')}</div>`;
   $('human-panel').innerHTML=`
     <div class="kv" style="margin-bottom:12px">${kvRows({
-      '原因':HUMAN_CODE_LABELS[it.reason_code]||it.reason||it.reason_code,'分类':it.category,'置信度':it.confidence,
+      '原因':HUMAN_CODE_LABELS[it.reason_code]||it.reason||it.reason_code,'分类':it.category,
+      '响应时限':sla,'排队位置':queueTxt,
+      '判定依据':plain(it.evidence||'—'),'决策快照':it.decision_id?('#'+it.decision_id):'—',
       '客户描述':plain(it.content||it.query),'坐席':it.assignee||'未分配','状态':stLabel
     })}</div>
+    <div class="field"><label>AI 草稿（转人工时）</label><div class="draft">${esc(plain(it.ai_draft||'（无草稿）'))}</div></div>
     <div class="field"><label>客户消息记录（共 ${msgs.length} 条，含接管期间全部补充）</label>${msgHtml}</div>
     ${it.status==='resolved'?`<div class="field"><label>已回填的最终回复</label><div class="draft">${esc(plain(it.resolution))}</div></div>`:''}
     ${it.status==='rerun_resolved'?`<div class="field"><label>智能客服重跑后的回复</label><div class="draft">${esc(plain(it.resolution))}</div></div>`:''}
@@ -1447,7 +1453,9 @@ function renderQueuePanel(it){
       <button class="iconbtn sm" onclick="queueAction('claim')" ${canClaim?'':'disabled'} title="${canClaim?'':'仅待接单或已退回的工单可以接单'}">接单</button>
       <button class="iconbtn ok sm" onclick="queueAction('resolve')" ${canResolve?'':'disabled'} title="${canResolve?'':'工单已结束'}">结单并回流</button>
       <button class="iconbtn danger sm" onclick="queueAction('return')" ${canReturn?'':'disabled'} title="${canReturn?'':'仅待接单或处置中的工单可以退回重跑'}">退回重跑</button>
+      ${it.decision_id?`<button class="iconbtn sm" onclick="showDecisionClosure(${Number(it.decision_id)})">决策闭环</button>`:''}
     </div>
+    <div id="decision-closure" style="display:none"></div>
     <div class="hint" style="margin-top:8px">${hint}</div>`;
   if(prev.assignee!=null) $('q-assignee').value=prev.assignee;
   if(prev.resolution!=null) $('q-resolution').value=prev.resolution;
@@ -1478,6 +1486,22 @@ async function queueAction(act){
     selectedQueue=await api('/human/queue/'+id);
     renderQueuePanel(selectedQueue);
     await loadHuman();
+  }catch(e){ toast(e.message,'err'); }
+}
+async function showDecisionClosure(id){
+  const box=$('decision-closure'); if(!box) return;
+  if(box.style.display==='block'){ box.style.display='none'; return; }
+  try{
+    const d=await api('/decisions/'+Number(id));
+    const hq=(d.human_queue||[])[0]||{}, fb=(d.feedback||[])[0]||{}, hc=(d.hard_cases||[])[0]||{};
+    const rows={
+      'AI 草稿':plain(d.draft_reply||'—'),
+      '人工终稿':plain(hq.resolution||'—'),
+      '反馈采纳':fb.id?((fb.adopted?'已采纳':'已弃用')+' · 改写幅度 '+fmt(Number(fb.edit_ratio||0)*100,0)+'%'):'未回流',
+      '难例池':hc.id?((hc.resolved?'已修复':'待修复')+' · '+plain(hc.reason||'')+(hc.last_check_result?(' · '+plain(hc.last_check_result)):'')):'未入池'
+    };
+    box.innerHTML=`<div class="field"><label>决策快照 #${Number(id)} · 闭环回看</label>${kvRows(rows)}</div>`;
+    box.style.display='block';
   }catch(e){ toast(e.message,'err'); }
 }
 

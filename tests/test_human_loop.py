@@ -412,3 +412,25 @@ def test_queue_position_reflects_live_pending_order(tmp_db):
     assert hl.get_queue_item(q2)["queue_position"] == 0
     hl.resolve(q2, "已处理", actor="agent-01")
     assert hl.get_queue_item(q2)["pending_total"] == 1
+
+
+def test_decision_detail_shows_human_closure_and_masks_pii(tmp_db):
+    """/decisions/{id} 必须串起 AI 草稿 → 人工终稿 → 反馈/难例池，且终稿脱敏。"""
+    from fastapi.testclient import TestClient
+    from src.api import app
+    from src import human_loop as hl
+
+    did = _make_decision(tmp_db, need_human=True)
+    qid = hl.enqueue(did, "T-H1", "退款多久到账", reason_code="LOW_CONFIDENCE",
+                     ai_draft="您好，请补充订单号。")
+    hl.claim(qid, "agent-01")
+    hl.resolve(qid, "已为您核实退款，联系手机 13812345678。", actor="agent-01")
+    with TestClient(app) as client:
+        r = client.get(f"/decisions/{did}")
+        assert r.status_code == 200
+        d = r.json()
+        hq = d["human_queue"][0]
+        assert hq["status"] == "resolved" and "13812345678" not in hq["resolution"]
+        assert d["feedback"][0]["human_reply"] == hq["resolution"]
+        assert any(c["decision_id"] == did for c in d["hard_cases"])
+        assert client.get("/decisions/999999").status_code == 404
