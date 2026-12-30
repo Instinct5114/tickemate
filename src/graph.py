@@ -416,11 +416,14 @@ def run_ticket(
             conversation=[ConversationTurn(**t) for t in full_ack[-_MAX_HISTORY:]],
         )
 
+    from .db import query_customer
+    customer_info = query_customer(customer_id) if customer_id else None
     init_state: dict[str, Any] = {
         "ticket_id": ticket_id,
         "raw_text": content,
         "customer_id": customer_id or "",
         "order_id": order_id or "",
+        "customer_info": customer_info,
         "identity_error": identity_error,
         "last_reply": last_reply,
         "retry_count": 0,
@@ -538,10 +541,6 @@ def run_ticket(
         except Exception:  # noqa: BLE001
             pass
 
-    customer_info = None
-    if customer_id:
-        from .db import query_customer
-        customer_info = query_customer(customer_id)
     def _plain(value):
         if isinstance(value, str):
             return to_plain_text(value)

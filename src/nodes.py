@@ -484,7 +484,7 @@ def draft_node(state: dict) -> dict:
                 metric_inc("tickemate_cache_events_total", {"result": "hit"})
                 trace_event(tid, "draft_cache_hit", category=category)
                 who = spec.name if spec else "坐席"
-                return {"draft_reply": cached,
+                return {"draft_reply": _shorten_draft(cached),
                         "cost_tier": route["tier"], "cost_reasons": route["reasons"],
                         "cost_usage": usage,
                         "trace": state.get("trace", []) + [
@@ -511,9 +511,17 @@ def draft_node(state: dict) -> dict:
             fb_ctx = "\n".join(f"客户改后回复：{f['human_reply'][:120]}" for f in fb) \
                 or "（暂无同类人工修正参考）"
             issues = state.get("review_issues", [])
+            c_profile = state.get("customer_info") or {}
+            profile_txt = (
+                ("VIP " if c_profile.get("vip") or
+                 str(state.get("customer_tier") or "").lower() == "vip" else "")
+                + f"{c_profile.get('level') or '普通'}会员，历史工单 "
+                + f"{c_profile.get('ticket_count', 0)} 条"
+            ) if c_profile else "未提供"
             prompt = draft_prompt(system_template(state, "draft")).format(
                 category=category,
                 content=state["raw_text"],
+                customer_profile=profile_txt,
                 order_info=json.dumps(state.get("order_info"), ensure_ascii=False),
                 kb_context=ctx,
                 tool_results=tool_ctx,
@@ -529,6 +537,11 @@ def draft_node(state: dict) -> dict:
                     + "。本轮不得逐字或几乎逐字重复这段话，须针对客户本轮的新内容作答；"
                     "若客户只是确认或致谢，用一句简短确认即可。"
                 )
+            if "VIP" in profile_txt:
+                prompt += (
+                    "\n【VIP 优先要求】该客户为 VIP 会员，必须在回复开头自然体现"
+                    "「您是 VIP 会员，已为您优先处理」，不得编造具体优先时限。"
+                )
             resp = llm.invoke(prompt)
             # 模型偶尔仍会带 **、# 或来源标注；这里做确定性净化，
             # 保证草稿、缓存、人工队列和快照里都是自然语言纯文本。
@@ -543,6 +556,7 @@ def draft_node(state: dict) -> dict:
         draft = _template_draft(state, hits)
     if not draft:
         draft = _template_draft(state, hits)
+    draft = _shorten_draft(draft)
 
     round_no = state.get("review_round", 0)
     trace_event(tid, "draft", length=len(draft), round=round_no)
@@ -552,6 +566,34 @@ def draft_node(state: dict) -> dict:
             "cost_tier": route["tier"], "cost_reasons": route["reasons"],
             "cost_usage": usage,
             "trace": state.get("trace", []) + [f"{tag}：{len(draft)} 字"]}
+
+
+def _shorten_draft(text: str, limit: int = 150) -> str:
+    """草稿超 150 字时按句/按短语精简，不把数字或时效承诺从中间截断。
+
+    prompt 里的字数要求只是软约束，模型常超；服务端兜底保证对客话术长度，
+    缺的事实仍由后面的证据锚定硬校验负责拦截，不靠盲砍。
+    """
+    t = to_plain_text(text).strip()
+    if len(t) <= limit:
+        return t
+    sentences = [p.strip() for p in re.split(r"(?<=[。！？!?；;])", t) if p.strip()]
+    kept = ""
+    for s in sentences:
+        if len(kept) + len(s) <= limit:
+            kept += s
+        else:
+            break
+    if kept and len(sentences) > 1 and len(kept) >= 40:
+        return kept.rstrip("；;")
+    chunks = [c.strip() for c in re.split(r"(?<=[，,、])", t) if c.strip()]
+    kept = ""
+    for c in chunks:
+        if len(kept) + len(c) <= limit:
+            kept += c
+        else:
+            break
+    return (kept or t[:limit]).rstrip("，,、；; ")
 
 
 def _template_draft(state: dict, hits: list[KbHit]) -> str:
@@ -569,7 +611,10 @@ def _template_draft(state: dict, hits: list[KbHit]) -> str:
     )
     first = "" if unclassifiable else (hits[0].text.split("\n")[-1][:80] if hits else "")
     topic = "其他问题" if category in ("", "其他", "其它") else category
-    base = f"您好，关于您反馈的{topic}，我们已收到并开始核实。"
+    vip = bool((state.get("customer_info") or {}).get("vip")) or \
+        str(state.get("customer_tier") or "").lower() == "vip"
+    base = (f"您好，您是 VIP 会员，关于您反馈的{topic}已为您优先处理。"
+            if vip else f"您好，关于您反馈的{topic}，我们已收到并开始核实。")
     if first:
         base += f"根据现行处理规范：{first}。"
     elif unclassifiable:

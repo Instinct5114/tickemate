@@ -19,6 +19,7 @@ def test_draft_prompt_contains_tool_results():
     rendered = DRAFT_PROMPT.format(
         category="账号问题",
         content="老客户问题一直没解决",
+        customer_profile="VIP 金牌会员，历史工单 27 条",
         order_info="null",
         tool_results=TOOL_CONTEXT,
         kb_context="（片段）",

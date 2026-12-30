@@ -158,6 +158,7 @@ DRAFT_HUMAN = (
     "【岗位处置规范】\n{expert_persona}\n"
     "【工单分类】{category}\n"
     "【客户描述】{content}\n"
+    "【客户画像】{customer_profile}\n"
     "【订单信息】{order_info}\n"
     "【工具查询结果】{tool_results}\n"
     "【知识库片段】\n{kb_context}\n"
